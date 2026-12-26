@@ -1,0 +1,18 @@
+.build/
+.swiftpm/
+dist/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+.DS_Store
+*.app
+*.dSYM
+.smokeos-test/
+*.sock
+.env
+*.token
+slack-user-token.json
+Resources/SmokeIcon/smoke-icon-on-dark.png
+
+# Personal planning notes stay local
+docs/

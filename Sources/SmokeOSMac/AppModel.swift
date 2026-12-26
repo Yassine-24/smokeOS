@@ -1,0 +1,1013 @@
+import AppKit
+import Combine
+import Foundation
+@preconcurrency import Network
+import SmokeOSCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class AppModel: ObservableObject {
+    @Published var settings: AppSettings
+    @Published var question = ""
+    @Published var transcriptPreview = ""
+    @Published var speechEngine = ""
+    @Published var answer = ""
+    @Published var errorText = ""
+    @Published var latencyText = ""
+    @Published var statusText = DeviceStatus.idle.displayName
+    @Published var modeText = "demo"
+    @Published var frame = PixelFrame()
+    @Published var connected = true
+    @Published var canCheckAgain = false
+    @Published var isBusy = false
+    @Published var isListening = false
+    @Published var credentialSummary = "No Keychain credential"
+    @Published var hasSlackCredential = false
+    @Published var fileCopyWarning = ""
+    @Published var presentation: TextPresentation = .scroll
+    @Published var recordingElapsed: TimeInterval = 0
+    @Published var voiceSource: VoiceInputSource?
+    @Published var unreadCount = 0
+    @Published var notifications: [SmokeNotification] = []
+    @Published var showingNotifications = false
+    @Published var notificationJump = false
+    @Published var notificationStatus = ""
+    @Published var panelOverlay = ""
+    @Published var controlGuide = AwtrixShell().guide()
+    @Published var awtrixScreenTitle = "CLOCK"
+
+    let session: BridgeSession
+    let simulator = TC002Simulator()
+    let playback = SpeechPlayback()
+    let holdToTalk = HoldToTalk()
+    let inbox = NotificationEngine()
+
+    private let keychain = KeychainTokenStore()
+    private var credentialSession: CredentialSession?
+    private var liveClient: SlackHTTPClient?
+    private var ipc: IPCServer?
+    private var tick = 0
+    private var scrollOffset = 0
+    private var pageIndex = 0
+    private var faceOverride: FaceExpression?
+    private var displayText = ""
+    private var status: DeviceStatus = .idle
+    private var showingReply = false
+    private var replyTick = 0
+    private var animationTask: Task<Void, Never>?
+    private var recordingClock: Task<Void, Never>?
+    private var recordingStartedAt: Date?
+    private var updatePollTask: Task<Void, Never>?
+    private var jumpTicksRemaining = 0
+    private var pendingJump = false
+    private var pollFailures = 0
+    private var pathMonitor: NWPathMonitor?
+    private var sleepObservers: [NSObjectProtocol] = []
+    private var panelMode: PanelMode = .home
+    private var notificationBrowse: [SmokeNotification] = []
+    private var notificationIndex = 0
+    private var answerIndex: Int?
+    private var recentAnswers: [String] = []
+    private var pinReply = false
+    private var overlayTicks = 0
+    private var awtrix = AwtrixShell()
+    private var markAllPage = false
+
+    var isMacDictating: Bool { voiceSource == .macToggle && isListening }
+    var isDialHolding: Bool { voiceSource == .dialHold && isListening }
+    var recordingElapsedLabel: String { VoiceInputPolicy.elapsedLabel(recordingElapsed) }
+
+    init() {
+        LegacyDataMigration.migrateIfNeeded()
+        let loaded = AppSettings.load()
+        settings = loaded
+        presentation = loaded.textPresentation
+        modeText = loaded.liveSlackEnabled ? "live" : "demo"
+        session = BridgeSession(
+            settings: loaded,
+            appLauncher: WorkspaceAppLauncher(),
+            appCatalog: InstalledAppCatalog()
+        )
+        Task { await bootstrap() }
+    }
+
+    func bootstrap() async {
+        let catalog = InstalledAppCatalog()
+        if ApprovedAppDefaults.seedIfNeeded(&settings, catalog: catalog) {
+            persistSettings()
+        }
+        modeText = settings.liveSlackEnabled ? "live" : "demo"
+        await session.updateSettings(settings)
+        await refreshCredentialState()
+        startIPC()
+        startAnimation()
+        startMonitors()
+        if settings.liveSlackEnabled {
+            await inbox.prepare()
+        }
+        recentAnswers = Self.loadRecentAnswers()
+        awtrix.volume = settings.volume
+        awtrix.brightness = settings.brightness
+        await refreshNotificationState()
+        startUpdatePolling()
+        await render()
+    }
+
+    func askTyped() async {
+        await ask(question)
+    }
+
+    func ask(_ text: String) async {
+        isBusy = true
+        errorText = ""
+        answer = ""
+        latencyText = ""
+        status = .processing
+        showingReply = false
+        displayText = "ASKING"
+        await render()
+        let watch = Task { [session, inbox] in
+            while !Task.isCancelled {
+                if let pending = await session.pending {
+                    await inbox.rememberQuestion(ts: pending.sentTS, marker: pending.marker.text)
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        let result = await session.ask(text)
+        watch.cancel()
+        await rememberQuestion(from: result)
+        await apply(result)
+        isBusy = false
+        await presentDeferredNotifications()
+        await render()
+    }
+
+    func checkAgain() async {
+        isBusy = true
+        let result = await session.checkAgain()
+        await rememberQuestion(from: result)
+        await apply(result)
+        isBusy = false
+        await presentDeferredNotifications()
+        await render()
+    }
+
+    func toggleMacDictation() async {
+        if isMacDictating {
+            await finishRecording(source: .macToggle, sendImmediately: false)
+            return
+        }
+        await startRecording(source: .macToggle)
+    }
+
+    func beginDialHold() async {
+        await startRecording(source: .dialHold)
+    }
+
+    func endDialHold() async {
+        await finishRecording(source: .dialHold, sendImmediately: true)
+    }
+
+    func cancelRecording() {
+        recordingClock?.cancel()
+        recordingClock = nil
+        holdToTalk.cancel()
+        isListening = false
+        voiceSource = nil
+        recordingElapsed = 0
+        recordingStartedAt = nil
+        transcriptPreview = ""
+        status = .idle
+        displayText = ""
+        showingReply = false
+        Task { await presentDeferredNotifications() }
+    }
+
+    func beginHoldToTalk() async {
+        await beginDialHold()
+    }
+
+    func endHoldToTalk() async {
+        await endDialHold()
+    }
+
+    func sendPreview() async {
+        let text = transcriptPreview.isEmpty ? question : transcriptPreview
+        transcriptPreview = ""
+        await ask(text)
+    }
+
+    func cancelPreview() {
+        transcriptPreview = ""
+        cancelRecording()
+    }
+
+    func enableLiveSlack(_ enabled: Bool) async {
+        settings.liveSlackEnabled = enabled
+        persistSettings()
+        await session.updateSettings(settings)
+        modeText = enabled ? "live" : "demo"
+        if enabled {
+            await inbox.prepare()
+            await refreshCredentialState()
+        }
+    }
+
+    func openNotifications() async {
+        showingNotifications = true
+        await inbox.markAllRead()
+        await refreshNotificationState()
+        await render()
+    }
+
+    func clearNotifications() async {
+        showingNotifications = false
+        await inbox.clearAll()
+        await refreshNotificationState()
+        await render()
+    }
+
+    func simulateDemoNotification() async {
+        guard modeText != "live" else { return }
+        _ = await inbox.simulate(text: "Demo update from Smoke. Nothing was sent to Slack.")
+        await handleIncomingNotifications(count: 1)
+    }
+
+    func addLocalTestNotification() async {
+        _ = await inbox.simulate(
+            text: "Local test notification. Nothing was sent to Slack.",
+            localTest: true
+        )
+        notificationStatus = "Local test notification added. Nothing was sent to Slack."
+        await handleIncomingNotifications(count: 1)
+    }
+
+    func importExistingCredential() async {
+        do {
+            let credential = try CredentialFile.load()
+            try CredentialFile.validateForLiveUse(credential)
+            try keychain.save(credential)
+            await attachLiveClient()
+            hasSlackCredential = true
+            credentialSummary = "Imported existing credential into Keychain. The original file was left unchanged."
+            fileCopyWarning = "If smokeOS later refreshes this rotating token, the Phase 1 file copy can become stale. The app will not overwrite that file unless you explicitly export."
+        } catch {
+            errorText = "Could not import the existing credential file."
+        }
+    }
+
+    func signIn() async {
+        do {
+            let credential = try await OAuthFlow().signIn()
+            try keychain.save(credential)
+            await attachLiveClient()
+            hasSlackCredential = true
+            credentialSummary = "Signed in with Slack. Credential stored in Keychain."
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    func exportCredentialToPhase1File() async {
+        do {
+            guard let credential = try keychain.load() else {
+                errorText = "No Keychain credential to export."
+                return
+            }
+            try CredentialFile.writeExplicitly(credential)
+            fileCopyWarning = "Exported the current Keychain credential to the Phase 1 file because you asked."
+        } catch {
+            errorText = "Could not export the credential file."
+        }
+    }
+
+    func addApprovedApplication() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.prompt = "Approve"
+        panel.message = "Choose an installed Mac application to approve for local open commands."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let installed = InstalledAppCatalog.readApp(at: url) else {
+            errorText = "That item is not a Mac application."
+            return
+        }
+        if settings.approvedApps.contains(where: { $0.bundleIdentifier == installed.bundleIdentifier }) {
+            errorText = "\(installed.displayName) is already approved."
+            return
+        }
+        let approved = ApprovedApp(
+            displayName: installed.displayName,
+            bundleIdentifier: installed.bundleIdentifier,
+            bundlePath: installed.bundlePath,
+            aliases: AppAliasRegistry.aliases(displayName: installed.displayName, bundleIdentifier: installed.bundleIdentifier)
+        )
+        settings.approvedApps.append(approved)
+        settings.approvedAppsSeeded = true
+        persistSettings()
+        Task { await session.updateSettings(settings) }
+        errorText = ""
+    }
+
+    func removeApprovedApplication(_ bundleIdentifier: String) {
+        settings.approvedApps.removeAll { $0.bundleIdentifier == bundleIdentifier }
+        settings.approvedAppsSeeded = true
+        persistSettings()
+        Task { await session.updateSettings(settings) }
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLogin.setEnabled(enabled)
+            settings.launchAtLogin = enabled
+            persistSettings()
+        } catch {
+            errorText = "Could not change launch at login."
+            settings.launchAtLogin = LaunchAtLogin.isEnabled
+        }
+    }
+
+    func setSpeakAnswers(_ enabled: Bool) {
+        settings.speakAnswers = enabled
+        persistSettings()
+        if !enabled {
+            playback.stop()
+        }
+    }
+
+    func setPresentation(_ value: TextPresentation) async {
+        presentation = value
+        settings.textPresentation = value
+        persistSettings()
+        await session.updateSettings(settings)
+        await render()
+    }
+
+    func handleSimulator(_ event: DeviceInputEvent) async {
+        switch event {
+        case .disconnected:
+            connected = false
+            await simulator.disconnect()
+            await render()
+        case .connected:
+            connected = true
+            try? await simulator.connect()
+            await render()
+        case .rotate(let step):
+            await handleDevice(.rotate(step))
+        case .buttonPress(let button):
+            await handleDevice(.shortPress(button.control))
+        case .buttonHold(let button):
+            await handleDevice(.hold(button.control))
+        case .buttonRelease(let button):
+            await handleDevice(.release(button.control))
+        }
+    }
+
+    func handleDevice(_ gesture: DeviceGesture) async {
+        await dispatchDevice(gesture)
+    }
+
+    private func dispatchDevice(_ gesture: DeviceGesture) async {
+        if status == .sleeping, case .shortPress = gesture, !awtrix.displayOff {
+            await apply(.wake)
+            return
+        }
+        awtrix.volume = settings.volume
+        awtrix.brightness = settings.brightness
+        let disposition = awtrix.handle(
+            gesture,
+            recording: isListening,
+            dialHolding: isDialHolding
+        )
+        syncAwtrixLevels()
+        switch disposition {
+        case .beginTalk:
+            await beginDialHold()
+            return
+        case .endTalk:
+            await endDialHold()
+            return
+        case .openNotifications:
+            await openNotificationViewer()
+            if panelMode != .notifications {
+                awtrix.finishBorrowedNotifications()
+            }
+            await render()
+            return
+        case .forwardToSmokeOS:
+            let action = DeviceControlRouter.action(for: gesture, state: controlState())
+            await apply(action)
+            if action == .closeNotifications || action == .returnHome || action == .clearUnread {
+                awtrix.finishBorrowedNotifications()
+                await render()
+            }
+            awtrix.volume = settings.volume
+            awtrix.brightness = settings.brightness
+            return
+        case .handled:
+            if awtrix.smokeOSActive, let level = awtrix.levelText {
+                showOverlay(level)
+            }
+            await render()
+        }
+    }
+
+    private func syncAwtrixLevels() {
+        if settings.volume != awtrix.volume || settings.brightness != awtrix.brightness {
+            settings.volume = awtrix.volume
+            settings.brightness = awtrix.brightness
+            persistSettings()
+        }
+    }
+
+    private func controlState() -> DeviceControlState {
+        DeviceControlState(
+            mode: panelMode,
+            notificationIndex: notificationIndex,
+            answerIndex: answerIndex,
+            showingAnswer: showingReply && panelMode != .notifications,
+            asleep: status == .sleeping,
+            recording: isListening,
+            dialHolding: isDialHolding,
+            volume: settings.volume,
+            brightness: settings.brightness,
+            notificationCount: notificationBrowse.isEmpty ? notifications.count : notificationBrowse.count,
+            answerCount: recentAnswers.count,
+            markAllPage: markAllPage
+        )
+    }
+
+    private func apply(_ action: DeviceControlAction) async {
+        switch action {
+        case .none:
+            break
+        case .wake:
+            await session.wakeFromSleep()
+            status = await session.status
+            displayText = ""
+            showingReply = false
+            pinReply = false
+            panelMode = .home
+        case .beginTalk:
+            await beginDialHold()
+            return
+        case .endTalk:
+            await endDialHold()
+            return
+        case .openNotifications:
+            await openNotificationViewer()
+        case .showNotification(let index):
+            markAllPage = false
+            await showNotification(at: index)
+        case .showMarkAll:
+            markAllPage = true
+            displayText = "ALL READ"
+            status = .needsAttention
+            beginReplyDisplay("ALL READ")
+            pinReply = true
+            panelMode = .notifications
+        case .closeNotifications, .returnHome:
+            markAllPage = false
+            returnHome()
+        case .clearUnread:
+            markAllPage = false
+            await inbox.markAllUnreadRead()
+            await refreshNotificationState()
+            returnHome()
+            showOverlay("CLEARED")
+        case .showAnswer(let index):
+            showAnswer(at: index)
+        case .revealCurrentNotification:
+            showingNotifications = true
+            if notificationBrowse.indices.contains(notificationIndex) {
+                answer = notificationBrowse[notificationIndex].text
+            }
+        case .setVolume(let volume):
+            settings.volume = volume
+            persistSettings()
+            showOverlay(DeviceControlRouter.volumeLabel(volume))
+        case .setBrightness(let brightness):
+            settings.brightness = brightness
+            persistSettings()
+            showOverlay(DeviceControlRouter.brightnessLabel(brightness))
+        }
+        await render()
+    }
+
+    private func openNotificationViewer() async {
+        await refreshNotificationState()
+        let unread = notifications.filter { !$0.read }.reversed()
+        notificationBrowse = unread.isEmpty ? Array(notifications.reversed()) : Array(unread)
+        guard !notificationBrowse.isEmpty else {
+            showOverlay("NO NOTES")
+            return
+        }
+        panelMode = .notifications
+        markAllPage = false
+        await showNotification(at: 0)
+    }
+
+    private func showNotification(at index: Int) async {
+        guard notificationBrowse.indices.contains(index) else { return }
+        notificationIndex = index
+        let item = notificationBrowse[index]
+        await inbox.markRead(ts: item.ts)
+        await refreshNotificationState()
+        displayText = item.text
+        status = .needsAttention
+        beginReplyDisplay(item.text)
+        pinReply = true
+        panelMode = .notifications
+    }
+
+    private func showAnswer(at index: Int) {
+        guard recentAnswers.indices.contains(index) else { return }
+        answerIndex = index
+        panelMode = .answers
+        displayText = recentAnswers[index]
+        status = .completed
+        beginReplyDisplay(recentAnswers[index])
+        pinReply = true
+    }
+
+    private func returnHome() {
+        panelMode = .home
+        answerIndex = nil
+        notificationBrowse = []
+        notificationIndex = 0
+        markAllPage = false
+        pinReply = false
+        showingReply = false
+        displayText = ""
+        if status == .completed || status == .needsAttention || status == .speaking {
+            status = .idle
+        }
+    }
+
+    private func showOverlay(_ text: String) {
+        panelOverlay = text
+        overlayTicks = 14
+    }
+
+    private func rememberAnswer(_ text: String) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        recentAnswers.removeAll { $0 == cleaned }
+        recentAnswers.insert(cleaned, at: 0)
+        if recentAnswers.count > 8 {
+            recentAnswers = Array(recentAnswers.prefix(8))
+        }
+        Self.saveRecentAnswers(recentAnswers)
+    }
+
+    private static func loadRecentAnswers() -> [String] {
+        guard let data = try? Data(contentsOf: SmokeConfig.recentAnswersURL),
+              let answers = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return answers
+    }
+
+    private static func saveRecentAnswers(_ answers: [String]) {
+        do {
+            try FileManager.default.createDirectory(at: SmokeConfig.recentAnswersURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(answers)
+            try data.write(to: SmokeConfig.recentAnswersURL, options: .atomic)
+        } catch {
+            // Recent answers are a convenience for the dial and should not interrupt the app.
+        }
+    }
+
+    func applyCLI(_ command: CLICommand) async -> IPCResponse {
+        let response = await session.applyCLI(command)
+        status = await session.status
+        displayText = await session.displayText
+        faceOverride = await session.faceOverride
+        if case .speak(let text) = command {
+            playback.speak(text, volume: settings.volume)
+            status = .speaking
+            beginReplyDisplay(text)
+        } else if case .notify(let text) = command {
+            displayText = text
+            status = .needsAttention
+            beginReplyDisplay(text)
+            if !awtrix.smokeOSActive {
+                awtrix.showNotification(text, recording: isListening)
+            }
+        } else if case .display(let text) = command {
+            beginReplyDisplay(text)
+            if !awtrix.smokeOSActive {
+                awtrix.showAnswer(text)
+            }
+        } else if case .face = command {
+            showingReply = false
+        }
+        await render()
+        return response
+    }
+
+    private func startRecording(source: VoiceInputSource) async {
+        guard VoiceInputPolicy.canStart(active: voiceSource, requested: source) else { return }
+        errorText = ""
+        do {
+            try await holdToTalk.start()
+            voiceSource = source
+            isListening = true
+            speechEngine = holdToTalk.engineName
+            status = .listening
+            displayText = "LISTEN"
+            showingReply = false
+            recordingStartedAt = Date()
+            recordingElapsed = 0
+            startRecordingClock()
+            await render()
+        } catch {
+            holdToTalk.cancel()
+            voiceSource = nil
+            isListening = false
+            errorText = error.localizedDescription
+            status = .error
+            await render()
+        }
+    }
+
+    private func finishRecording(source: VoiceInputSource, sendImmediately: Bool) async {
+        guard VoiceInputPolicy.canStop(active: voiceSource, requested: source) else { return }
+        recordingClock?.cancel()
+        recordingClock = nil
+        do {
+            let preview = try await holdToTalk.finish()
+            transcriptPreview = preview.text
+            speechEngine = preview.engine
+            question = preview.text
+            isListening = false
+            voiceSource = nil
+            recordingElapsed = 0
+            recordingStartedAt = nil
+            status = .idle
+            displayText = ""
+            await render()
+            if sendImmediately {
+                let spoken = preview.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if spoken.isEmpty {
+                    await presentDeferredNotifications()
+                    await render()
+                } else {
+                    await ask(spoken)
+                }
+            } else {
+                await presentDeferredNotifications()
+            }
+        } catch {
+            holdToTalk.cancel()
+            isListening = false
+            voiceSource = nil
+            recordingElapsed = 0
+            recordingStartedAt = nil
+            errorText = error.localizedDescription
+            status = .error
+            displayText = ""
+            await presentDeferredNotifications()
+            await render()
+        }
+    }
+
+    private func startRecordingClock() {
+        recordingClock?.cancel()
+        recordingClock = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, let started = self.recordingStartedAt, let source = self.voiceSource else { return }
+                self.recordingElapsed = Date().timeIntervalSince(started)
+                if VoiceInputPolicy.shouldAutoStop(elapsed: self.recordingElapsed) {
+                    await self.finishRecording(source: source, sendImmediately: source == .dialHold)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    private func apply(_ result: AskResult) async {
+        canCheckAgain = result.canCheckAgain
+        modeText = result.mode.rawValue
+        if result.ok {
+            answer = result.answer
+            displayText = result.answer
+            status = result.local ? (await session.status) : .completed
+            rememberAnswer(result.answer)
+            panelMode = .home
+            answerIndex = nil
+            pinReply = false
+            beginReplyDisplay(result.answer)
+            if !awtrix.smokeOSActive {
+                awtrix.showAnswer(result.answer)
+            }
+            if let latency = result.latencyMS {
+                latencyText = AnswerFormatter.latencyLabel(milliseconds: latency)
+            }
+            if settings.speakAnswers && !result.answer.isEmpty {
+                playback.speak(result.answer, volume: settings.volume)
+                status = .speaking
+            }
+        } else {
+            errorText = result.error ?? "Something went wrong."
+            status = await session.status
+            displayText = await session.displayText
+            showingReply = false
+        }
+        statusText = status.displayName
+        fileCopyWarning = await session.fileCopyMayBeStale
+            ? "smokeOS refreshed the rotating Slack token in Keychain. The Phase 1 file was left unchanged and may now be stale."
+            : fileCopyWarning
+    }
+
+    private func beginReplyDisplay(_ text: String) {
+        displayText = text
+        showingReply = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        replyTick = 0
+    }
+
+    func refreshSettingsStatus() async {
+        await refreshCredentialState()
+    }
+
+    private func refreshCredentialState() async {
+        do {
+            if let credential = try keychain.load() {
+                hasSlackCredential = true
+                credentialSummary = "Keychain credential present (\(credential.scopeSet.sorted().joined(separator: ", ")))."
+                await attachLiveClient()
+            } else {
+                hasSlackCredential = false
+                credentialSummary = "No Keychain credential. Import the existing file or sign in before enabling live Slack."
+            }
+        } catch {
+            hasSlackCredential = false
+            credentialSummary = "Could not read Keychain."
+        }
+    }
+
+    private func attachLiveClient() async {
+        let store = keychain
+        let credentialSession = CredentialSession(store: store)
+        self.credentialSession = credentialSession
+        let client = SlackHTTPClient {
+            try await credentialSession.currentAccessToken()
+        }
+        liveClient = client
+        await session.attachLiveClient(client)
+    }
+
+    private func rememberQuestion(from result: AskResult) async {
+        await inbox.rememberQuestion(ts: result.sentTS, marker: result.marker)
+    }
+
+    private func startUpdatePolling() {
+        updatePollTask?.cancel()
+        updatePollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let delay = await self.pollForUpdates()
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func pollForUpdates() async -> TimeInterval {
+        guard settings.liveSlackEnabled else {
+            notificationStatus = ""
+            return SmokeConfig.updatePollInterval
+        }
+        guard let liveClient else {
+            notificationStatus = "Notifications need a Slack credential."
+            return SmokeConfig.updatePollInterval
+        }
+        do {
+            let oldest = await inbox.historyOldest()
+            let messages = try await UpdatePoller.fetchMessages(client: liveClient, oldest: oldest)
+            let fresh = await inbox.ingest(messages)
+            pollFailures = 0
+            notificationStatus = ""
+            if !fresh.isEmpty {
+                await handleIncomingNotifications(count: fresh.count)
+            } else {
+                await refreshNotificationState()
+            }
+            return SmokeConfig.updatePollInterval
+        } catch {
+            pollFailures += 1
+            notificationStatus = "Could not check Smoke updates."
+            return UpdatePoller.backoff(after: error, failures: pollFailures)
+        }
+    }
+
+    private func handleIncomingNotifications(count: Int) async {
+        await refreshNotificationState()
+        if isListening || isBusy || showingReply {
+            pendingJump = true
+        } else {
+            notificationJump = true
+            jumpTicksRemaining = SimulatorRenderer.jumpDurationTicks
+            if !awtrix.smokeOSActive, let latest = notifications.last {
+                awtrix.showNotification(latest.text, recording: false)
+            }
+        }
+        await render()
+    }
+
+    private func presentDeferredNotifications() async {
+        await refreshNotificationState()
+        if pendingJump && !isListening && !isBusy && !showingReply {
+            pendingJump = false
+            notificationJump = true
+            jumpTicksRemaining = SimulatorRenderer.jumpDurationTicks
+            if !awtrix.smokeOSActive, let latest = notifications.last {
+                awtrix.showNotification(latest.text, recording: false)
+            }
+        }
+    }
+
+    private func refreshNotificationState() async {
+        unreadCount = await inbox.unreadCount
+        awtrix.unreadCount = unreadCount
+        notifications = await inbox.allNotifications
+        if unreadCount == 0 {
+            showingNotifications = showingNotifications && !notifications.isEmpty
+        }
+    }
+
+    private func persistSettings() {
+        try? settings.save()
+    }
+
+    private func startIPC() {
+        let server = IPCServer { [weak self] command in
+            await AppModel.handleCLI(model: self, command: command)
+        }
+        do {
+            try server.start()
+            ipc = server
+        } catch {
+            errorText = "Local CLI socket could not start."
+        }
+    }
+
+    private func startAnimation() {
+        animationTask?.cancel()
+        animationTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.animate()
+                try? await Task.sleep(for: .milliseconds(SmokeConfig.displayTickMilliseconds))
+            }
+        }
+    }
+
+    private static func handleCLI(model: AppModel?, command: CLICommand) async -> IPCResponse {
+        guard let model else {
+            return IPCResponse(ok: false, message: "smokeOS is not running.")
+        }
+        return await model.applyCLI(command)
+    }
+
+    private func animate() async {
+        tick += 1
+        awtrix.tick()
+        if overlayTicks > 0 {
+            overlayTicks -= 1
+            if overlayTicks == 0 {
+                panelOverlay = ""
+            }
+        }
+        if showingReply {
+            replyTick += 1
+            if SimulatorRenderer.replyPlayback(text: displayText, elapsedTicks: replyTick).finished && !pinReply {
+                showingReply = false
+                if status == .completed || status == .speaking {
+                    status = .idle
+                }
+                await presentDeferredNotifications()
+            }
+        }
+        if jumpTicksRemaining > 0 {
+            jumpTicksRemaining -= 1
+            notificationJump = jumpTicksRemaining > 0
+        }
+        if let finished = await session.tick() {
+            displayText = finished.message
+            status = .needsAttention
+            beginReplyDisplay(finished.message)
+            if settings.speakAnswers {
+                playback.speak(finished.message, volume: settings.volume)
+            }
+            if !awtrix.smokeOSActive {
+                awtrix.showAnswer(finished.message)
+            }
+        } else if let timer = await session.localEngine.timer {
+            displayText = timer.displayText()
+            status = .working
+            showingReply = true
+            replyTick = 0
+            if !awtrix.smokeOSActive {
+                awtrix.showAnswer(timer.displayText())
+            }
+        }
+        await render()
+    }
+
+    private func render() async {
+        statusText = status.displayName
+        awtrix.tick()
+        controlGuide = awtrix.guide(recording: isListening, notificationsOpen: panelMode == .notifications)
+        awtrixScreenTitle = isListening ? "LISTEN" : awtrix.screenTitle
+
+        if !connected {
+            let disconnected = SimulatorRenderer.render(SimulatorInput(connected: false, tick: tick, brightness: UInt8(clamping: settings.brightness)))
+            frame = disconnected
+            try? await simulator.present(disconnected)
+            return
+        }
+
+        if isListening || isBusy {
+            await renderSmokeOS()
+            return
+        }
+
+        if awtrix.smokeOSActive {
+            await renderSmokeOS()
+            return
+        }
+
+        awtrix.volume = settings.volume
+        awtrix.brightness = settings.brightness
+        awtrix.unreadCount = unreadCount
+        let next = AwtrixRenderer.render(shell: awtrix, tick: tick)
+        frame = next
+        try? await simulator.present(next)
+    }
+
+    private func renderSmokeOS() async {
+        let input = SimulatorInput(
+            status: status,
+            faceOverride: faceOverride,
+            text: displayText,
+            connected: connected,
+            tick: tick,
+            scrollOffset: scrollOffset,
+            pageIndex: pageIndex,
+            presentation: presentation,
+            brightness: UInt8(clamping: settings.brightness),
+            showingReply: showingReply,
+            replyTick: replyTick,
+            unreadCount: (isListening || isBusy || showingReply || panelMode != .home) ? 0 : unreadCount,
+            jumpTick: jumpTicksRemaining > 0 ? (SimulatorRenderer.jumpDurationTicks - jumpTicksRemaining + 1) : 0,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            overlayText: panelOverlay,
+            pinReply: pinReply
+        )
+        let next = SimulatorRenderer.render(input)
+        frame = next
+        try? await simulator.present(next)
+    }
+
+    private func startMonitors() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { @Sendable [weak self] path in
+            let offline = path.status != .satisfied
+            Task { @MainActor in
+                guard let self, offline else { return }
+                await self.session.recoverAfterInterruption()
+                self.canCheckAgain = await self.session.pending != nil
+                self.errorText = "Network changed. If a question is pending, use Check again. smokeOS will not resend."
+            }
+        }
+        monitor.start(queue: DispatchQueue.global(qos: .utility))
+        pathMonitor = monitor
+
+        let center = NSWorkspace.shared.notificationCenter
+        let sleep = center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { @Sendable [weak self] _ in
+            Task { @MainActor in
+                self?.cancelRecording()
+                await self?.session.cancelWait()
+            }
+        }
+        let wake = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { @Sendable [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                await self.session.recoverAfterInterruption()
+                self.canCheckAgain = await self.session.pending != nil
+                if await self.session.pending != nil {
+                    self.errorText = "Mac woke up. Use Check again to look for Smoke's reply. The question will not be resent."
+                }
+                await self.refreshCredentialState()
+            }
+        }
+        sleepObservers = [sleep, wake]
+    }
+}
