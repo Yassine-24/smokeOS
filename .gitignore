@@ -16,3 +16,7 @@ Resources/SmokeIcon/smoke-icon-on-dark.png
 
 # Personal planning notes stay local
 docs/
+
+# AWTRIX NG simulator cache and runtime data
+.awtrix/
+
