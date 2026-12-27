@@ -324,7 +324,7 @@ final class TokenRefreshTests: XCTestCase {
         let protocolState = MockSlackProtocolState()
         protocolState.handler = { request in
             XCTAssertEqual(request.url?.path, "/api/oauth.v2.access")
-            let body = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+            let body = String(data: bodyDataOfRequest(request), encoding: .utf8) ?? ""
             XCTAssertTrue(body.contains("grant_type=refresh_token"))
             XCTAssertFalse(body.contains("client_secret"))
             return (200, [
@@ -440,4 +440,20 @@ private final class MockSlackURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+/// URLSession may hand a URLProtocol the body as a stream instead of httpBody.
+private func bodyDataOfRequest(_ request: URLRequest) -> Data {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while stream.hasBytesAvailable {
+        let n = stream.read(&buffer, maxLength: buffer.count)
+        if n <= 0 { break }
+        data.append(buffer, count: n)
+    }
+    return data
 }
