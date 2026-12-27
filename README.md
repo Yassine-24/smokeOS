@@ -1,8 +1,27 @@
 # smokeOS
 
-smokeOS connects a 52×16 Ulanzi TC002 to the existing Smoke assistant via the native Mac menu-bar app and private Slack channel. Only the assistant is ported to Berry. Start with the **[Mac preview and TC002 setup guide](SETUP.md)** for the browser editor, microphone, pairing, recovery, and campus limitations.
+smokeOS connects a 52×16 Ulanzi TC002 to the existing Smoke assistant via the native Mac menu-bar app and private Slack channel. The [assistant](Berry/smokeOS.be) and standalone [smokeOS Busy Clock](Berry/BusyClock.be) are separate Berry scripts. Start with the **[Mac preview and TC002 setup guide](SETUP.md)** for the browser editor, microphone, pairing, recovery, and campus limitations.
 
 The Docker-free preview runs AWTRIX NG v1.3.0’s Berry engine and web UI using an adapted macOS script runner. The official Linux simulator is optional. The separate Swift simulator retains its own controls. No physical TC002 verification yet.
+
+## smokeOS Busy Clock for AWTRIX NG v1.3.0
+
+The [52×16 timer](Berry/BusyClock.be) runs entirely on the clock. It needs no Mac, voice module or Slack connection.
+
+**Preview on an Apple silicon Mac.** Install the [Mac preview prerequisites](SETUP.md#1-build-and-open-smokeos) and run the following commands.
+
+```bash
+cd ~/Documents/smokeOS
+./Scripts/preview-busy-clock.sh
+```
+
+Open [the local preview](http://127.0.0.1:18084/) and watch the dashboard. A temporary copy simulates button taps and uses eight seconds of work and five seconds of rest. Control-C stops it. The assistant preview on port 8080 and the file on disk stay unchanged.
+
+**Install on the TC002.** Copy the script with `pbcopy < Berry/BusyClock.be` from the project directory. In AWTRIX **Scripts**, create `BusyClock`, paste and save. In **Apps**, enable it and choose **Show**. Leave smokeOS selected under **System → Voice assistant**.
+
+- Tap **Select** (middle button) to start, pause or resume. **BUSY** runs for 25 minutes. After the two-second check mark, **REST** waits for a tap to begin five minutes of rest. Tap during a check mark to skip to the next ready screen.
+- The timer keeps counting when you switch apps. Disable automatic rotation if you want it to stay visible. Reloading the script, disabling it or restarting the clock resets the timer.
+- With the default controls, holding the dial still invokes Smoke. Select taps on this timer replace dismiss and double-press actions. To match the Swift simulator, enable **Use dial instead of Select** in the app settings. [AWTRIX gives the whole press to the script](https://blueforcer.github.io/awtrix-ng/tc002/guides/scripting/time-buttons-sensors/#the-knob), so in dial mode switch to another app before holding the dial for Smoke. A hold here leaves the timer unchanged.
 
 ## Phase 1 summary
 
