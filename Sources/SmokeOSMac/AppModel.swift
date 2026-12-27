@@ -24,6 +24,7 @@ final class AppModel: ObservableObject {
     @Published var isListening = false
     @Published var credentialSummary = "No Keychain credential"
     @Published var hasSlackCredential = false
+    @Published var slackConnectionStatus: SlackConnectionStatus = .notConnected
     @Published var fileCopyWarning = ""
     @Published var presentation: TextPresentation = .scroll
     @Published var recordingElapsed: TimeInterval = 0
@@ -59,6 +60,7 @@ final class AppModel: ObservableObject {
     private var recordingClock: Task<Void, Never>?
     private var recordingStartedAt: Date?
     private var updatePollTask: Task<Void, Never>?
+    private var tokenMaintenanceTask: Task<Void, Never>?
     private var jumpTicksRemaining = 0
     private var pendingJump = false
     private var pollFailures = 0
@@ -99,7 +101,11 @@ final class AppModel: ObservableObject {
         }
         modeText = settings.liveSlackEnabled ? "live" : "demo"
         await session.updateSettings(settings)
+        applyLaunchAtLoginDefaultIfNeeded()
+        SlackReconnectNotifier.requestAuthorization()
         await refreshCredentialState()
+        await recoverSlackConnection()
+        startTokenMaintenance()
         startIPC()
         startAnimation()
         startMonitors()
@@ -139,6 +145,11 @@ final class AppModel: ObservableObject {
         watch.cancel()
         await rememberQuestion(from: result)
         await apply(result)
+        if result.error?.contains("Reconnect Slack") == true {
+            await handleCredentialRenewalFailure(SlackTransportError.reconnectRequired)
+        } else {
+            await applyCredentialHealth()
+        }
         isBusy = false
         await presentDeferredNotifications()
         await render()
@@ -149,6 +160,11 @@ final class AppModel: ObservableObject {
         let result = await session.checkAgain()
         await rememberQuestion(from: result)
         await apply(result)
+        if result.error?.contains("Reconnect Slack") == true {
+            await handleCredentialRenewalFailure(SlackTransportError.reconnectRequired)
+        } else {
+            await applyCredentialHealth()
+        }
         isBusy = false
         await presentDeferredNotifications()
         await render()
@@ -212,6 +228,9 @@ final class AppModel: ObservableObject {
         if enabled {
             await inbox.prepare()
             await refreshCredentialState()
+            await recoverSlackConnection()
+        } else {
+            await applyCredentialHealth()
         }
     }
 
@@ -250,9 +269,14 @@ final class AppModel: ObservableObject {
             try CredentialFile.validateForLiveUse(credential)
             try keychain.save(credential)
             await attachLiveClient()
+            await credentialSession?.noteCredentialReplaced()
             hasSlackCredential = true
+            settings.slackReconnectNoticeShown = false
+            persistSettings()
             credentialSummary = "Imported existing credential into Keychain. The original file was left unchanged."
             fileCopyWarning = "If smokeOS later refreshes this rotating token, the Phase 1 file copy can become stale. The app will not overwrite that file unless you explicitly export."
+            await recoverSlackConnection()
+            startTokenMaintenance()
         } catch {
             errorText = "Could not import the existing credential file."
         }
@@ -263,8 +287,13 @@ final class AppModel: ObservableObject {
             let credential = try await OAuthFlow().signIn()
             try keychain.save(credential)
             await attachLiveClient()
+            await credentialSession?.noteCredentialReplaced()
             hasSlackCredential = true
+            settings.slackReconnectNoticeShown = false
+            persistSettings()
             credentialSummary = "Signed in with Slack. Credential stored in Keychain."
+            await refreshCredentialState()
+            startTokenMaintenance()
         } catch {
             errorText = error.localizedDescription
         }
@@ -325,6 +354,7 @@ final class AppModel: ObservableObject {
         do {
             try LaunchAtLogin.setEnabled(enabled)
             settings.launchAtLogin = enabled
+            settings.launchAtLoginDefaultApplied = true
             persistSettings()
         } catch {
             errorText = "Could not change launch at login."
@@ -743,23 +773,25 @@ final class AppModel: ObservableObject {
                 hasSlackCredential = true
                 credentialSummary = "Keychain credential present (\(credential.scopeSet.sorted().joined(separator: ", ")))."
                 await attachLiveClient()
+                await applyCredentialHealth()
             } else {
                 hasSlackCredential = false
+                slackConnectionStatus = .notConnected
                 credentialSummary = "No Keychain credential. Import the existing file or sign in before enabling live Slack."
             }
         } catch {
             hasSlackCredential = false
+            slackConnectionStatus = .notConnected
             credentialSummary = "Could not read Keychain."
         }
     }
 
     private func attachLiveClient() async {
-        let store = keychain
-        let credentialSession = CredentialSession(store: store)
-        self.credentialSession = credentialSession
-        let client = SlackHTTPClient {
-            try await credentialSession.currentAccessToken()
+        if credentialSession == nil {
+            credentialSession = CredentialSession(store: keychain)
         }
+        guard let credentialSession else { return }
+        let client = SlackHTTPClient(tokenSession: credentialSession)
         liveClient = client
         await session.attachLiveClient(client)
     }
@@ -803,6 +835,11 @@ final class AppModel: ObservableObject {
         } catch {
             pollFailures += 1
             notificationStatus = "Could not check Smoke updates."
+            if error as? SlackTransportError == .reconnectRequired {
+                await handleCredentialRenewalFailure(error)
+            } else {
+                await applyCredentialHealth()
+            }
             return UpdatePoller.backoff(after: error, failures: pollFailures)
         }
     }
@@ -1005,9 +1042,89 @@ final class AppModel: ObservableObject {
                 if await self.session.pending != nil {
                     self.errorText = "Mac woke up. Use Check again to look for Smoke's reply. The question will not be resent."
                 }
+                await self.recoverSlackConnection()
                 await self.refreshCredentialState()
             }
         }
         sleepObservers = [sleep, wake]
+    }
+
+    private func applyLaunchAtLoginDefaultIfNeeded() {
+        guard !settings.launchAtLoginDefaultApplied else {
+            settings.launchAtLogin = LaunchAtLogin.isEnabled
+            return
+        }
+        do {
+            try LaunchAtLogin.setEnabled(true)
+            settings.launchAtLogin = true
+            settings.launchAtLoginDefaultApplied = true
+            persistSettings()
+        } catch {
+            errorText = "Could not enable launch at login."
+        }
+    }
+
+    private func recoverSlackConnection() async {
+        guard let credentialSession else { return }
+        do {
+            try await credentialSession.refreshIfNeeded()
+            await applyCredentialHealth()
+        } catch {
+            await handleCredentialRenewalFailure(error)
+        }
+    }
+
+    private func startTokenMaintenance() {
+        tokenMaintenanceTask?.cancel()
+        tokenMaintenanceTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let delay = await self.maintainSlackTokens()
+                try? await Task.sleep(for: .seconds(delay))
+            }
+        }
+    }
+
+    private func maintainSlackTokens() async -> TimeInterval {
+        guard let credentialSession else {
+            return SmokeConfig.tokenMaintenanceMaxSleep
+        }
+        do {
+            try await credentialSession.refreshIfNeeded()
+            await applyCredentialHealth()
+        } catch {
+            await handleCredentialRenewalFailure(error)
+        }
+        return await credentialSession.secondsUntilMaintenance()
+    }
+
+    private func handleCredentialRenewalFailure(_ error: Error) async {
+        await applyCredentialHealth()
+        if error as? SlackTransportError == .reconnectRequired {
+            if !settings.slackReconnectNoticeShown {
+                SlackReconnectNotifier.notifyReconnectNeeded()
+                settings.slackReconnectNoticeShown = true
+                persistSettings()
+            }
+            errorText = "Slack needs to be reconnected. Open Settings → Slack connection and choose Reconnect Slack."
+        }
+    }
+
+    private func applyCredentialHealth() async {
+        let health = await credentialSession?.health ?? .missing
+        switch health {
+        case .missing:
+            slackConnectionStatus = .notConnected
+        case .needsReconnect:
+            slackConnectionStatus = .needsReconnect
+        case .temporarilyUnavailable:
+            slackConnectionStatus = .temporarilyUnavailable
+        case .ready:
+            slackConnectionStatus = settings.liveSlackEnabled ? .connected : .signedIn
+            if settings.slackReconnectNoticeShown {
+                settings.slackReconnectNoticeShown = false
+                persistSettings()
+            }
+        }
     }
 }

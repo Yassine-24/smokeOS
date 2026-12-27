@@ -39,6 +39,7 @@ targets.append(
             .linkedFramework("ServiceManagement"),
             .linkedFramework("Network"),
             .linkedFramework("CryptoKit"),
+            .linkedFramework("UserNotifications"),
         ]
     )
 )

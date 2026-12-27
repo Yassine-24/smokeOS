@@ -44,6 +44,13 @@ public enum SmokeConfig: Sendable {
     public static let updatePollMaxBackoff: TimeInterval = 60
     public static let updateLookbackSeconds: TimeInterval = 180
     public static let httpTimeout: TimeInterval = 15
+    /// Refresh a few minutes before Slack's 12-hour access-token expiry.
+    public static let accessTokenRefreshSkew: TimeInterval = 300
+    /// PKCE refresh tokens expire after 30 days. Renew weekly even if the app is idle.
+    public static let refreshTokenMaintenanceInterval: TimeInterval = 7 * 24 * 60 * 60
+    public static let refreshRetryBase: TimeInterval = 15
+    public static let refreshRetryMax: TimeInterval = 15 * 60
+    public static let tokenMaintenanceMaxSleep: TimeInterval = 60 * 60
 
     public static let displayWidth = 52
     public static let displayHeight = 16
@@ -87,6 +94,10 @@ public enum SmokeConfig: Sendable {
 
     public static var settingsFileURL: URL {
         applicationSupportDirectory.appendingPathComponent("settings.json")
+    }
+
+    public static var slackRefreshLockURL: URL {
+        applicationSupportDirectory.appendingPathComponent("slack-refresh.lock")
     }
 
     public static var notificationStateURL: URL {

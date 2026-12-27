@@ -11,6 +11,8 @@ public struct AppSettings: Equatable, Sendable, Codable {
     public var approvedAppsSeeded: Bool
     public var volume: Double
     public var brightness: Int
+    public var launchAtLoginDefaultApplied: Bool
+    public var slackReconnectNoticeShown: Bool
 
     public init(
         liveSlackEnabled: Bool = false,
@@ -22,7 +24,9 @@ public struct AppSettings: Equatable, Sendable, Codable {
         approvedApps: [ApprovedApp] = [],
         approvedAppsSeeded: Bool = false,
         volume: Double = 1,
-        brightness: Int = 255
+        brightness: Int = 255,
+        launchAtLoginDefaultApplied: Bool = false,
+        slackReconnectNoticeShown: Bool = false
     ) {
         self.liveSlackEnabled = liveSlackEnabled
         self.speakAnswers = speakAnswers
@@ -34,6 +38,8 @@ public struct AppSettings: Equatable, Sendable, Codable {
         self.approvedAppsSeeded = approvedAppsSeeded
         self.volume = DeviceControlRouter.clampVolume(volume)
         self.brightness = DeviceControlRouter.clampAwtrixBrightness(brightness)
+        self.launchAtLoginDefaultApplied = launchAtLoginDefaultApplied
+        self.slackReconnectNoticeShown = slackReconnectNoticeShown
     }
 
     public init(from decoder: Decoder) throws {
@@ -48,6 +54,8 @@ public struct AppSettings: Equatable, Sendable, Codable {
         approvedAppsSeeded = try container.decodeIfPresent(Bool.self, forKey: .approvedAppsSeeded) ?? false
         volume = DeviceControlRouter.clampVolume(try container.decodeIfPresent(Double.self, forKey: .volume) ?? 1)
         brightness = DeviceControlRouter.clampAwtrixBrightness(try container.decodeIfPresent(Int.self, forKey: .brightness) ?? 255)
+        launchAtLoginDefaultApplied = try container.decodeIfPresent(Bool.self, forKey: .launchAtLoginDefaultApplied) ?? false
+        slackReconnectNoticeShown = try container.decodeIfPresent(Bool.self, forKey: .slackReconnectNoticeShown) ?? false
     }
 
     public static func load(from url: URL = SmokeConfig.settingsFileURL) -> AppSettings {

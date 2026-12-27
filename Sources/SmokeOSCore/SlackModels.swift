@@ -102,6 +102,25 @@ public enum SlackTransportError: Error, Equatable, Sendable {
     case timeout
     case readFailed(String)
     case cancelled
+    case reconnectRequired
+    case refreshTemporarilyUnavailable
+
+    public var isPreSendAuthFailure: Bool {
+        switch self {
+        case .missingToken, .reconnectRequired, .refreshTemporarilyUnavailable:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+public enum SlackConnectionStatus: String, Equatable, Sendable {
+    case notConnected
+    case signedIn
+    case connected
+    case needsReconnect
+    case temporarilyUnavailable
 }
 
 public protocol SlackAPIClient: Sendable {

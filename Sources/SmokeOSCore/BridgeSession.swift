@@ -223,6 +223,11 @@ public actor BridgeSession {
         let post: SlackPostResult
         do {
             post = try await client.postMessage(channel: SmokeConfig.channelID, text: outbound)
+        } catch let error as SlackTransportError where error.isPreSendAuthFailure {
+            sendInFlight = false
+            status = .error
+            displayText = "ERROR"
+            return fail(Self.preSendAuthMessage(error), local: false)
         } catch {
             sendInFlight = false
             status = .error
@@ -246,6 +251,9 @@ public actor BridgeSession {
             status = .error
             displayText = "ERROR"
             let code = post.error ?? "send_failed"
+            if code == "token_expired" {
+                return fail("Slack did not accept the message (token_expired). smokeOS renewed the token and retried once.", local: false)
+            }
             return fail("Slack did not accept the message (\(code)). Nothing was retried.", local: false)
         }
 
@@ -421,6 +429,19 @@ public actor BridgeSession {
         displayText = result.message
         faceOverride = nil
         lastError = nil
+    }
+
+    private static func preSendAuthMessage(_ error: SlackTransportError) -> String {
+        switch error {
+        case .missingToken:
+            return "Live Slack is enabled, but no Slack credential is loaded. Import the existing file or sign in."
+        case .reconnectRequired:
+            return "Slack needs to be reconnected. Open Settings → Slack connection and choose Reconnect Slack."
+        case .refreshTemporarilyUnavailable:
+            return "Could not renew the Slack connection. smokeOS will retry automatically. Nothing was sent."
+        default:
+            return "Could not use the Slack credential. Nothing was sent."
+        }
     }
 
     private func fail(_ message: String, local: Bool) -> AskResult {

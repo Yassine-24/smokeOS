@@ -46,13 +46,46 @@ public struct SlackCredential: Equatable, Sendable, Codable {
         return obtainedAt.addingTimeInterval(TimeInterval(expiresIn))
     }
 
-    /// Refresh a few minutes before the 12-hour expiry.
-    public func needsRefresh(now: Date = Date(), skew: TimeInterval = 300) -> Bool {
-        guard refreshToken != nil else { return false }
-        // Imported Phase 1 files usually omit obtainedAt. Do not refresh those on sight:
-        // a refresh would rotate the token and stale the untouched file copy.
-        guard let expiresAt = expiresAt() else { return false }
+    /// Refresh shortly before the 12-hour access-token expiry, when expiry is unknown
+    /// (imported credentials often omit `obtained_at`), or at least weekly so the
+    /// PKCE refresh token stays inside its 30-day lifetime.
+    public func needsRefresh(
+        now: Date = Date(),
+        skew: TimeInterval = SmokeConfig.accessTokenRefreshSkew,
+        maintenanceInterval: TimeInterval = SmokeConfig.refreshTokenMaintenanceInterval
+    ) -> Bool {
+        guard let refreshToken, !refreshToken.isEmpty else { return false }
+        guard let obtainedAt, expiresIn != nil, let expiresAt = expiresAt() else {
+            return true
+        }
+        if now >= obtainedAt.addingTimeInterval(maintenanceInterval) {
+            return true
+        }
         return now >= expiresAt.addingTimeInterval(-skew)
+    }
+
+    public func accessTokenExpired(now: Date = Date()) -> Bool {
+        guard let expiresAt = expiresAt() else { return false }
+        return now >= expiresAt
+    }
+
+    public func secondsUntilRefresh(
+        now: Date = Date(),
+        skew: TimeInterval = SmokeConfig.accessTokenRefreshSkew,
+        maintenanceInterval: TimeInterval = SmokeConfig.refreshTokenMaintenanceInterval
+    ) -> TimeInterval {
+        guard refreshToken != nil else { return SmokeConfig.tokenMaintenanceMaxSleep }
+        if needsRefresh(now: now, skew: skew, maintenanceInterval: maintenanceInterval) {
+            return 0
+        }
+        var due = SmokeConfig.tokenMaintenanceMaxSleep
+        if let expiresAt = expiresAt() {
+            due = min(due, expiresAt.addingTimeInterval(-skew).timeIntervalSince(now))
+        }
+        if let obtainedAt {
+            due = min(due, obtainedAt.addingTimeInterval(maintenanceInterval).timeIntervalSince(now))
+        }
+        return max(0, due)
     }
 }
 
@@ -104,7 +137,7 @@ public enum CredentialFile: Sendable {
             expiresIn: intValue(dict["expires_in"]),
             scopes: scopeString(dict["scopes"] ?? dict["scope"]),
             teamID: dict["team_id"] as? String,
-            obtainedAt: nil
+            obtainedAt: dateValue(dict["obtained_at"])
         )
         guard credential.isUserToken else {
             throw CredentialFileError.notAUserToken
@@ -138,6 +171,9 @@ public enum CredentialFile: Sendable {
         if let team = credential.teamID {
             payload["team_id"] = team
         }
+        if let obtainedAt = credential.obtainedAt {
+            payload["obtained_at"] = obtainedAt.timeIntervalSince1970
+        }
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         let temp = directory.appendingPathComponent(".slack-token-\(UUID().uuidString)")
         try data.write(to: temp, options: .atomic)
@@ -161,6 +197,16 @@ public enum CredentialFile: Sendable {
         if let string = raw as? String { return string }
         if let array = raw as? [String] { return array.joined(separator: ",") }
         return ""
+    }
+
+    private static func dateValue(_ raw: Any?) -> Date? {
+        if let value = raw as? Date { return value }
+        if let value = raw as? Double { return Date(timeIntervalSince1970: value) }
+        if let value = raw as? Int { return Date(timeIntervalSince1970: TimeInterval(value)) }
+        if let value = raw as? String, let interval = TimeInterval(value) {
+            return Date(timeIntervalSince1970: interval)
+        }
+        return nil
     }
 }
 
