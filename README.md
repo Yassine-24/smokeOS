@@ -4,6 +4,8 @@ smokeOS is a lightweight native macOS menu-bar companion. It keeps the verified 
 
 The physical TC002 is not required. Phase 2 does not implement firmware, Bluetooth, or dashboard integrations. Voice uses the Mac microphone. The simulator does not assume the clock has a microphone or speaker.
 
+The Berry port of the smokeOS assistant lives in `Berry/smokeOS.be`. It runs on the official AWTRIX NG v1.3.0 Linux runtime at 52×16. The existing Mac app and its Swift simulator stay in place. Busy Clock, Timer, Aquarium, and the other sample apps are not part of this Berry port.
+
 ## Phase 1 summary
 
 Phase 1 proved a terminal Slack bridge:
@@ -246,8 +248,72 @@ Sources/SmokeOSMac/      menu-bar app, Keychain, speech, OAuth
 Sources/smoke/           local CLI
 Tests/SmokeOSCoreTests/
 Scripts/build-app.sh
+Berry/smokeOS.be           AWTRIX NG Berry assistant
+Scripts/run-smokeos-sim.sh official AWTRIX Linux simulator
 docs/                      Original plan and validation notes (kept locally, not published)
 ```
+
+## AWTRIX NG Berry simulator
+
+This path runs the same Berry script that will later go on the Ulanzi TC002. It uses the official AWTRIX NG Linux runtime pinned to **v1.3.0**, at 52×16. Speech recognition, Slack credentials, and token renewal stay in the Mac app. The Berry script only draws Smoke and polls a local JSON state URL. It never stores credentials, never talks to Slack, and never runs commands from replies.
+
+The headless Linux simulator has no knob, buttons, microphone, or speaker. Demo commands mock listening, thinking, replies, errors, and unread updates.
+
+### One command on macOS or Linux
+
+Apple silicon Mac, macOS 27.2.1:
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it.
+2. From this folder:
+
+```bash
+chmod +x Scripts/*.sh
+./Scripts/run-smokeos-sim.sh
+```
+
+The first run builds an AWTRIX NG v1.3.0 image. Later runs reuse it. Leave that window open. Open http://127.0.0.1:8080 to see the 52×16 panel.
+
+Linux uses the same command. It builds `awtrix-linux` from the v1.3.0 source if needed. Install a C++ compiler, CMake, OpenSSL headers, and Python 3 first.
+
+### Demo states
+
+The simulator has no physical controls, so trigger states from another terminal:
+
+```bash
+./Scripts/smokeos-demo.sh idle
+./Scripts/smokeos-demo.sh listening
+./Scripts/smokeos-demo.sh thinking
+./Scripts/smokeos-demo.sh reply "NEPTUNE."
+./Scripts/smokeos-demo.sh long
+./Scripts/smokeos-demo.sh error
+./Scripts/smokeos-demo.sh notify
+./Scripts/smokeos-demo.sh ask
+```
+
+`ask` plays a mocked listen → think → reply sequence. Nothing is sent to Slack.
+
+The Mac app, or any later driver, can `POST` the same JSON the script already polls:
+
+```json
+{"state":"reply","text":"Neptune.","unread":0,"notice":"","seq":1}
+```
+
+`state` is `idle`, `listening`, `thinking`, `reply`, or `error`. `unread` is the waiting Smoke update count. Increase `seq` for every new reply or error, even when the text is unchanged. The clock shows each `seq` only once. Keep this URL on the Mac. Do not put Slack tokens in it.
+
+### Upload to the TC002 later
+
+1. Put the clock and the Mac on the same network. Find the clock address in the AWTRIX web UI.
+2. Upload the script:
+
+```bash
+./Scripts/upload-smokeos.sh http://<clock-ip>
+```
+
+3. In the clock web UI, open **System → Voice assistant** and pick **smokeOS**.
+4. Open the smokeOS app settings and set **Mac smokeOS URL** to `http://<mac-lan-ip>:8766/smokeos/state`. `127.0.0.1` is the clock itself, so it only works in the simulator.
+5. Hold the dial for half a second. AWTRIX opens smokeOS as the voice assistant. Left, right, select, and the knob keep the default AWTRIX NG jobs. Hold select to leave the app.
+
+Until the Mac app serves that JSON URL, use the demo server on the Mac and point the clock at it. Holding the dial starts smokeOS through AWTRIX. Speech still happens on the Mac.
 
 ## Later phases
 
