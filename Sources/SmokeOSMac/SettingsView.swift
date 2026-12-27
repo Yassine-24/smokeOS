@@ -60,7 +60,7 @@ struct SettingsView: View {
         settingsCard {
             settingsRow(
                 title: "Launch at login",
-                subtitle: "Open smokeOS when you sign in."
+                subtitle: "Keep smokeOS in the menu bar after you sign in. You can turn this off."
             ) {
                 Toggle("Launch at login", isOn: Binding(
                     get: { model.settings.launchAtLogin },
@@ -87,12 +87,10 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if !model.hasSlackCredential {
-                        Button("Sign in with Slack") {
-                            Task { await model.signIn() }
-                        }
-                        .buttonStyle(.borderedProminent)
+                    Button(model.hasSlackCredential ? "Reconnect Slack" : "Sign in with Slack") {
+                        Task { await model.signIn() }
                     }
+                    .buttonStyle(.borderedProminent)
                 }
 
                 Divider()
@@ -218,33 +216,48 @@ struct SettingsView: View {
     }
 
     private var connectionTitle: String {
-        if model.settings.liveSlackEnabled && model.hasSlackCredential {
+        switch model.slackConnectionStatus {
+        case .connected:
             return "Connected"
-        }
-        if model.hasSlackCredential {
+        case .signedIn:
             return "Signed in"
+        case .needsReconnect:
+            return "Reconnect needed"
+        case .temporarilyUnavailable:
+            return "Temporarily unavailable"
+        case .notConnected:
+            return "Not connected"
         }
-        return "Not connected"
     }
 
     private var connectionDetail: String {
-        if model.settings.liveSlackEnabled && model.hasSlackCredential {
-            return "smokeOS can ask Smoke and receive updates."
-        }
-        if model.hasSlackCredential {
+        switch model.slackConnectionStatus {
+        case .connected:
+            return "smokeOS renews the Slack token automatically and can ask Smoke."
+        case .signedIn:
             return "Turn on Live Slack when you want questions to reach Smoke."
+        case .needsReconnect:
+            return "The saved Slack refresh token expired or was revoked. Reconnect to continue."
+        case .temporarilyUnavailable:
+            return "smokeOS could not renew Slack just now and will retry automatically."
+        case .notConnected:
+            return "Sign in to connect smokeOS to Smoke."
         }
-        return "Sign in to connect smokeOS to Smoke."
     }
 
     private var connectionColor: Color {
-        if model.settings.liveSlackEnabled && model.hasSlackCredential {
+        switch model.slackConnectionStatus {
+        case .connected:
             return .green
-        }
-        if model.hasSlackCredential {
+        case .signedIn:
             return coral
+        case .needsReconnect:
+            return .red
+        case .temporarilyUnavailable:
+            return .orange
+        case .notConnected:
+            return .secondary
         }
-        return .secondary
     }
 
     private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {

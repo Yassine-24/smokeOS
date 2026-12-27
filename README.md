@@ -77,28 +77,33 @@ smoke notify "Stand up"
 
 The menu-bar app must be running before the CLI can talk to it. The built app is `dist/smokeOS.app`. Settings, approved apps, notifications, and the Slack credential stay in the existing locations: `~/Library/Application Support/smokeOS/`, the Keychain service `app.smokeos.smokeOS.slack`, and bundle identifier `app.smokeos.smokeOS`. Local IPC uses a current-user Unix socket at `~/Library/Application Support/smokeOS/ipc.sock`. If that path would exceed the macOS `sun_path` limit, both the app and CLI fall back to `/tmp/smokeos-<uid>/ipc.sock`. On first launch after this rebrand, smokeOS moves data from the legacy `SmokeBridge` Application Support folder and Keychain service automatically.
 
-Launch at login stays off until you turn it on in Settings.
+On the first launch of this update, smokeOS enables Launch at login once. You can turn it off later in Settings, and that choice is kept.
 
 ## First-run setup
 
 1. Launch **smokeOS** from `dist/smokeOS.app`. It starts in demo / offline mode and opens the Ask window.
 2. Type a question or click **Dictate**, then send. Try `Name one planet.` or `timer 25`. Demo mode sends nothing to Slack.
-3. When you want the real Smoke, open Settings → **Slack connection** and choose **Sign in with Slack**. Credential import and export stay under Advanced.
+3. When you want the real Smoke, open Settings → **Slack connection** and choose **Sign in with Slack**. If a credential is already saved, **Reconnect Slack** stays available. Credential import and export stay under Advanced.
 4. Then turn on **Live Slack**.
 
 The OAuth callback listens only on `http://localhost:8765/oauth/callback` during sign-in. Tokens are stored in the macOS Keychain. The app never asks you to paste a token into chat, and it never logs tokens.
 
 ### Rotating tokens and the Phase 1 file
 
-The Slack user token rotates about every 12 hours. Refreshing issues a new refresh token and revokes the previous one after a short grace period.
+The Slack user token rotates about every 12 hours. Refreshing issues a new refresh token and revokes the previous one after a short grace period. PKCE refresh tokens expire after 30 days, so smokeOS also renews at least weekly while the menu-bar app is running.
 
+- smokeOS refreshes shortly before expiry whenever it contacts Slack, including after sleep or reopening
+- Imported or migrated Keychain credentials often omit `obtained_at`. Those credentials are treated as needing renewal, including recovery of an already expired access token on first launch of this update if the refresh token is still valid
+- If Slack returns `token_expired`, smokeOS renews with the saved refresh token and retries that request once. Other send failures, timeouts, sleep, and reconnects still do not resend
+- New access and refresh tokens are saved in the Keychain. Concurrent refreshes are serialized, and a refresh does not overwrite a newer sign-in or import
+- Temporary network failures back off and retry automatically. If the refresh token is expired or revoked, smokeOS shows one notification and Settings → Slack connection shows **Reconnect Slack**
 - Import copies the Phase 1 file into Keychain and **does not** modify or delete `~/.config/smokeos/slack-user-token.json`
 - If smokeOS later refreshes, the Keychain copy is updated and the Phase 1 file is left unchanged
 - After that refresh, the Python script's file copy may be stale
 - Use **Export Keychain credential to the Phase 1 file** only when you explicitly want the Python script to use the new tokens
 - Do not refresh in both places independently
 
-PKCE refresh uses official `oauth.v2.access` with `grant_type=refresh_token` and `client_id`. No client secret is stored in this app.
+PKCE refresh uses official `oauth.v2.access` with `grant_type=refresh_token` and `client_id`. No client secret is stored in this app. The `smoke` CLI talks to the running menu-bar app and does not refresh Slack tokens itself.
 
 ## Slack behavior preserved from Phase 1
 
@@ -222,7 +227,7 @@ A local test notification can be added from the simulator in demo or live mode. 
 swift test
 ```
 
-Coverage includes reply matching, bot-metadata replies, duplicates, timeouts, late check-again without resend, local commands, approved app launch with a mock launcher, CLI validation, PKCE, credential parsing, demo-mode posting, outbound messages without a repeated concise-answer instruction, two-line reply layout, paged scrolling, dictation/dial isolation, unsolicited Smoke updates, simulator rendering, AWTRIX app switching, the custom app switcher, shared controls, Hub sample apps, and context-specific controls.
+Coverage includes reply matching, bot-metadata replies, duplicates, timeouts, late check-again without resend, local commands, approved app launch with a mock launcher, CLI validation, PKCE, credential parsing, Slack token refresh with mocked Slack responses, `token_expired` retry, concurrent refresh coordination, demo-mode posting, outbound messages without a repeated concise-answer instruction, two-line reply layout, paged scrolling, dictation/dial isolation, unsolicited Smoke updates, simulator rendering, AWTRIX app switching, the custom app switcher, shared controls, Hub sample apps, and context-specific controls.
 
 ## Notifications
 

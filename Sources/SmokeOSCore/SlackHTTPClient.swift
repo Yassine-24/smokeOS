@@ -3,18 +3,33 @@ import Foundation
 import FoundationNetworking
 #endif
 
+public protocol SlackTokenSession: Sendable {
+    func currentAccessToken() async throws -> String
+    func accessTokenAfterExpiry(failedToken: String) async throws -> String
+}
+
 /// Official Slack Web API client. Tokens are sent only in the Authorization header and never logged.
 public actor SlackHTTPClient: SlackAPIClient {
-    private let tokenProvider: @Sendable () async throws -> String
+    private let tokenSession: any SlackTokenSession
     private let session: URLSession
     private let baseURL: URL
+
+    public init(
+        tokenSession: any SlackTokenSession,
+        session: URLSession = .shared,
+        baseURL: URL = SmokeConfig.slackAPIBase
+    ) {
+        self.tokenSession = tokenSession
+        self.session = session
+        self.baseURL = baseURL
+    }
 
     public init(
         tokenProvider: @escaping @Sendable () async throws -> String,
         session: URLSession = .shared,
         baseURL: URL = SmokeConfig.slackAPIBase
     ) {
-        self.tokenProvider = tokenProvider
+        self.tokenSession = ClosureTokenSession(provider: tokenProvider)
         self.session = session
         self.baseURL = baseURL
     }
@@ -81,25 +96,44 @@ public actor SlackHTTPClient: SlackAPIClient {
     }
 
     private func postJSON(method: String, payload: [String: Any]) async throws -> (Int, [String: Any], TimeInterval?) {
-        let token = try await tokenProvider()
-        var request = URLRequest(url: baseURL.appendingPathComponent(method))
-        request.httpMethod = "POST"
-        request.timeoutInterval = SmokeConfig.httpTimeout
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        return try await perform(request)
+        try await authorizedRequest { token in
+            var request = URLRequest(url: baseURL.appendingPathComponent(method))
+            request.httpMethod = "POST"
+            request.timeoutInterval = SmokeConfig.httpTimeout
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            return request
+        }
     }
 
     private func getJSON(method: String, params: [String: String]) async throws -> (Int, [String: Any], TimeInterval?) {
-        let token = try await tokenProvider()
-        var components = URLComponents(url: baseURL.appendingPathComponent(method), resolvingAgainstBaseURL: false)!
-        components.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
-        var request = URLRequest(url: components.url!)
-        request.httpMethod = "GET"
-        request.timeoutInterval = SmokeConfig.httpTimeout
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        return try await perform(request)
+        try await authorizedRequest { token in
+            var components = URLComponents(url: baseURL.appendingPathComponent(method), resolvingAgainstBaseURL: false)!
+            components.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) }
+            var request = URLRequest(url: components.url!)
+            request.httpMethod = "GET"
+            request.timeoutInterval = SmokeConfig.httpTimeout
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            return request
+        }
+    }
+
+    /// Slack rejected the access token. Refresh once and retry that request. Other failures are not retried here.
+    private func authorizedRequest(
+        makeRequest: (String) throws -> URLRequest
+    ) async throws -> (Int, [String: Any], TimeInterval?) {
+        let token = try await tokenSession.currentAccessToken()
+        let first = try await perform(try makeRequest(token))
+        guard Self.isTokenExpired(first.1) else {
+            return first
+        }
+        let renewed = try await tokenSession.accessTokenAfterExpiry(failedToken: token)
+        return try await perform(try makeRequest(renewed))
+    }
+
+    private static func isTokenExpired(_ json: [String: Any]) -> Bool {
+        (json["ok"] as? Bool) != true && (json["error"] as? String) == "token_expired"
     }
 
     private func perform(_ request: URLRequest) async throws -> (Int, [String: Any], TimeInterval?) {
@@ -143,44 +177,242 @@ public actor SlackHTTPClient: SlackAPIClient {
     }
 }
 
+private struct ClosureTokenSession: SlackTokenSession {
+    let provider: @Sendable () async throws -> String
+
+    func currentAccessToken() async throws -> String {
+        try await provider()
+    }
+
+    func accessTokenAfterExpiry(failedToken: String) async throws -> String {
+        try await provider()
+    }
+}
+
+public enum SlackCredentialHealth: Equatable, Sendable {
+    case missing
+    case ready
+    case needsReconnect
+    case temporarilyUnavailable
+}
+
 /// Supplies a live access token, refreshing through official OAuth when needed.
-public actor CredentialSession {
+public actor CredentialSession: SlackTokenSession {
     private let store: TokenStore
     private let refresher: @Sendable (SlackCredential) async throws -> SlackCredential
+    private let now: @Sendable () -> Date
+    private let lockURL: URL?
     public private(set) var lastRefreshInvalidatedFileCopy = false
+    public private(set) var health: SlackCredentialHealth = .missing
+
+    private var inFlight: Task<SlackCredential, Error>?
+    private var permanentFailure = false
+    private var failedRefreshToken: String?
+    private var temporaryFailures = 0
+    private var nextRetryAt: Date?
 
     public init(
         store: TokenStore,
         refresher: @escaping @Sendable (SlackCredential) async throws -> SlackCredential = { credential in
             try await SlackOAuth.refresh(credential)
-        }
+        },
+        now: @escaping @Sendable () -> Date = { Date() },
+        lockURL: URL? = SmokeConfig.slackRefreshLockURL
     ) {
         self.store = store
         self.refresher = refresher
+        self.now = now
+        self.lockURL = lockURL
     }
 
     public func currentAccessToken() async throws -> String {
-        guard var credential = try store.load() else {
-            throw SlackTransportError.missingToken
+        let credential = try requireCredential()
+        try throwIfPermanentlyFailed(credential)
+        if credential.needsRefresh(now: now()) {
+            do {
+                return try await refreshCoalesced(force: false, failedAccessToken: nil).accessToken
+            } catch {
+                if SlackRefreshFailure.isPermanent(error) || error as? SlackTransportError == .reconnectRequired {
+                    throw SlackTransportError.reconnectRequired
+                }
+                if !credential.accessTokenExpired(now: now()) && credential.obtainedAt != nil {
+                    health = .temporarilyUnavailable
+                    return credential.accessToken
+                }
+                throw SlackTransportError.refreshTemporarilyUnavailable
+            }
         }
-        if credential.needsRefresh() {
-            credential = try await refreshNow(credential)
-        }
+        health = .ready
         return credential.accessToken
     }
 
-    public func refreshIfNeeded() async throws {
-        guard let credential = try store.load() else { return }
-        if credential.needsRefresh() {
-            _ = try await refreshNow(credential)
+    public func accessTokenAfterExpiry(failedToken: String) async throws -> String {
+        let credential = try requireCredential()
+        try throwIfPermanentlyFailed(credential)
+        if credential.accessToken != failedToken {
+            health = .ready
+            return credential.accessToken
+        }
+        do {
+            return try await refreshCoalesced(force: true, failedAccessToken: failedToken).accessToken
+        } catch {
+            if SlackRefreshFailure.isPermanent(error) || error as? SlackTransportError == .reconnectRequired {
+                throw SlackTransportError.reconnectRequired
+            }
+            throw SlackTransportError.refreshTemporarilyUnavailable
         }
     }
 
-    private func refreshNow(_ credential: SlackCredential) async throws -> SlackCredential {
-        let refreshed = try await refresher(credential)
-        try store.save(refreshed)
-        // Rotating refresh tokens revoke the previous refresh token. The Phase 1 file is left untouched.
-        lastRefreshInvalidatedFileCopy = credential.refreshToken != nil
-        return refreshed
+    public func refreshIfNeeded() async throws {
+        guard let credential = try store.load() else {
+            health = .missing
+            return
+        }
+        try throwIfPermanentlyFailed(credential)
+        if credential.needsRefresh(now: now()) {
+            _ = try await refreshCoalesced(force: false, failedAccessToken: nil)
+        } else {
+            health = .ready
+        }
+    }
+
+    public func noteCredentialReplaced() {
+        permanentFailure = false
+        failedRefreshToken = nil
+        temporaryFailures = 0
+        nextRetryAt = nil
+        health = ((try? store.load()) != nil) ? .ready : .missing
+    }
+
+    public func secondsUntilMaintenance() -> TimeInterval {
+        let current = now()
+        if permanentFailure {
+            return SmokeConfig.tokenMaintenanceMaxSleep
+        }
+        if let nextRetryAt, nextRetryAt > current {
+            return min(nextRetryAt.timeIntervalSince(current), SmokeConfig.tokenMaintenanceMaxSleep)
+        }
+        guard let credential = try? store.load() else {
+            return SmokeConfig.tokenMaintenanceMaxSleep
+        }
+        let due = credential.secondsUntilRefresh(now: current)
+        if due <= 0 {
+            return SmokeConfig.refreshRetryBase
+        }
+        return min(max(due, 60), SmokeConfig.tokenMaintenanceMaxSleep)
+    }
+
+    private func requireCredential() throws -> SlackCredential {
+        guard let credential = try store.load() else {
+            health = .missing
+            throw SlackTransportError.missingToken
+        }
+        return credential
+    }
+
+    private func throwIfPermanentlyFailed(_ credential: SlackCredential) throws {
+        if permanentFailure {
+            if credential.refreshToken != failedRefreshToken {
+                permanentFailure = false
+                failedRefreshToken = nil
+            } else {
+                health = .needsReconnect
+                throw SlackTransportError.reconnectRequired
+            }
+        }
+    }
+
+    private func refreshCoalesced(force: Bool, failedAccessToken: String?) async throws -> SlackCredential {
+        if let inFlight {
+            return try await inFlight.value
+        }
+        let task = Task {
+            try await self.performRefresh(force: force, failedAccessToken: failedAccessToken)
+        }
+        inFlight = task
+        defer { inFlight = nil }
+        return try await task.value
+    }
+
+    private func performRefresh(force: Bool, failedAccessToken: String?) async throws -> SlackCredential {
+        let lock = try RefreshFileLock.acquire(at: lockURL)
+        defer { lock?.release() }
+        return try await refreshUnderLock(force: force, failedAccessToken: failedAccessToken)
+    }
+
+    private func refreshUnderLock(force: Bool, failedAccessToken: String?) async throws -> SlackCredential {
+        let credential = try requireCredential()
+        try throwIfPermanentlyFailed(credential)
+
+        if let failedAccessToken, credential.accessToken != failedAccessToken {
+            health = .ready
+            return credential
+        }
+        if !force && !credential.needsRefresh(now: now()) {
+            health = .ready
+            return credential
+        }
+        if !force, let nextRetryAt, nextRetryAt > now() {
+            health = .temporarilyUnavailable
+            if !credential.accessTokenExpired(now: now()), credential.obtainedAt != nil {
+                return credential
+            }
+            throw SlackTransportError.refreshTemporarilyUnavailable
+        }
+
+        do {
+            let refreshed = try await refresher(credential)
+            let latest = try store.load()
+            if latest == nil {
+                health = .missing
+                throw SlackTransportError.missingToken
+            }
+            if let latest, credentialWasReplaced(original: credential, latest: latest) {
+                health = .ready
+                permanentFailure = false
+                temporaryFailures = 0
+                nextRetryAt = nil
+                return latest
+            }
+            var saved = refreshed
+            if saved.obtainedAt == nil {
+                saved.obtainedAt = now()
+            }
+            try store.save(saved)
+            lastRefreshInvalidatedFileCopy = credential.refreshToken != nil
+            permanentFailure = false
+            failedRefreshToken = nil
+            temporaryFailures = 0
+            nextRetryAt = nil
+            health = .ready
+            return saved
+        } catch {
+            if let latest = try? store.load(), credentialWasReplaced(original: credential, latest: latest) {
+                health = .ready
+                permanentFailure = false
+                temporaryFailures = 0
+                nextRetryAt = nil
+                return latest
+            }
+            if SlackRefreshFailure.isPermanent(error) {
+                permanentFailure = true
+                failedRefreshToken = credential.refreshToken
+                health = .needsReconnect
+                throw SlackTransportError.reconnectRequired
+            }
+            temporaryFailures += 1
+            let delay = min(
+                SmokeConfig.refreshRetryBase * pow(2.0, Double(min(temporaryFailures - 1, 6))),
+                SmokeConfig.refreshRetryMax
+            )
+            nextRetryAt = now().addingTimeInterval(delay)
+            health = .temporarilyUnavailable
+            throw error
+        }
+    }
+
+    private func credentialWasReplaced(original: SlackCredential, latest: SlackCredential?) -> Bool {
+        guard let latest else { return true }
+        return latest.accessToken != original.accessToken || latest.refreshToken != original.refreshToken
     }
 }

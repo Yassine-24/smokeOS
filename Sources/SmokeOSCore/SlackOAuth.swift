@@ -18,6 +18,35 @@ public enum SlackOAuthError: Error, Equatable, Sendable {
     case timeout
 }
 
+public enum SlackRefreshFailure: Sendable {
+    public static let permanentCodes: Set<String> = [
+        "invalid_refresh_token",
+        "invalid_grant",
+        "token_revoked",
+        "token_expired",
+        "invalid_token",
+        "missing_refresh_token",
+        "invalid_client_id",
+        "invalid_client",
+        "bad_client_secret",
+        "access_denied",
+        "invalid_auth",
+        "invalid_code",
+    ]
+
+    public static func isPermanent(_ error: Error) -> Bool {
+        guard let oauth = error as? SlackOAuthError else { return false }
+        switch oauth {
+        case .slack(let code):
+            return permanentCodes.contains(code)
+        case .missingUserToken, .missingScopes:
+            return true
+        case .network, .timeout, .stateMismatch, .missingCode:
+            return false
+        }
+    }
+}
+
 public enum SlackOAuth: Sendable {
     public static func authorizeURL(pkce: PKCEPair, state: String) -> URL {
         var components = URLComponents(url: SmokeConfig.slackAuthorizeURL, resolvingAgainstBaseURL: false)!
