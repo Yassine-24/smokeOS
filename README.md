@@ -295,10 +295,10 @@ The simulator has no physical controls, so trigger states from another terminal:
 The Mac app, or any later driver, can `POST` the same JSON the script already polls:
 
 ```json
-{"state":"reply","text":"Neptune.","unread":0,"notice":""}
+{"state":"reply","text":"Neptune.","unread":0,"notice":"","seq":1}
 ```
 
-`state` is `idle`, `listening`, `thinking`, `reply`, or `error`. `unread` is the waiting Smoke update count. Keep this URL on the Mac. Do not put Slack tokens in it.
+`state` is `idle`, `listening`, `thinking`, `reply`, or `error`. `unread` is the waiting Smoke update count. Increase `seq` for every new reply or error, even when the text is unchanged. The clock shows each `seq` only once. Keep this URL on the Mac. Do not put Slack tokens in it.
 
 ### Upload to the TC002 later
 

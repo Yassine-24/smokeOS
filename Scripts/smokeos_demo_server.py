@@ -36,6 +36,7 @@ class DemoState:
         self.unread = 0
         self.notice = ""
         self.seq = 0
+        self.ask_id = 0
 
     def snapshot(self) -> dict[str, Any]:
         with self.lock:
@@ -44,6 +45,7 @@ class DemoState:
                 "text": self.text,
                 "unread": self.unread,
                 "notice": self.notice,
+                "seq": self.seq,
             }
 
     def set(self, **fields: Any) -> dict[str, Any]:
@@ -56,11 +58,13 @@ class DemoState:
                 self.unread = max(0, int(fields["unread"]))
             if "notice" in fields:
                 self.notice = str(fields["notice"])
+            self.seq += 1
             snap = {
                 "state": self.state,
                 "text": self.text,
                 "unread": self.unread,
                 "notice": self.notice,
+                "seq": self.seq,
             }
         if snap["unread"] > 0 and snap["notice"]:
             self.push_awtrix_notice(snap["notice"])
@@ -68,12 +72,12 @@ class DemoState:
 
     def bump(self) -> int:
         with self.lock:
-            self.seq += 1
-            return self.seq
+            self.ask_id += 1
+            return self.ask_id
 
     def current(self, token: int) -> bool:
         with self.lock:
-            return token == self.seq
+            return token == self.ask_id
 
     def push_awtrix_notice(self, notice: str) -> None:
         payload = json.dumps({"text": notice, "wakeup": True}).encode("utf-8")

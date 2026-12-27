@@ -12,6 +12,7 @@ import json
 class SmokeOS
   var mode, reply, notice, unread, lines, line_at, reply_from
   var fetching, jump_from, last_unread, mac_url, event_url, asked
+  var shown_seq, server_mode, server_text
 
   def init()
     self.mode = "idle"
@@ -27,6 +28,9 @@ class SmokeOS
     self.mac_url = store.get("mac_url", "http://127.0.0.1:8766/smokeos/state")
     self.event_url = self.event_address(self.mac_url)
     self.asked = false
+    self.shown_seq = -1
+    self.server_mode = ""
+    self.server_text = ""
   end
 
   def setup()
@@ -104,14 +108,24 @@ class SmokeOS
     self.last_unread = next_unread
     self.unread = next_unread
     self.notice = next_notice
+    var next_seq = data.find("seq")
     if next_mode == "listening" || next_mode == "thinking" || next_mode == "idle"
       self.mode = next_mode
       if next_mode != "idle" self.reply_from = 0 end
     elif next_mode == "reply" || next_mode == "error"
-      if next_text != self.reply || self.mode != next_mode
+      var fresh = false
+      if next_seq != nil
+        fresh = next_seq != self.shown_seq
+      else
+        fresh = next_mode != self.server_mode || next_text != self.server_text
+      end
+      if fresh
         self.show_reply(next_text, next_mode)
+        if next_seq != nil self.shown_seq = next_seq end
       end
     end
+    self.server_mode = next_mode
+    self.server_text = next_text
   end
 
   def tell_mac(trigger)

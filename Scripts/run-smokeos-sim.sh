@@ -52,6 +52,9 @@ stop_pidfile() {
 cleanup() {
   stop_pidfile "$PID_DIR/demo.pid"
   stop_pidfile "$PID_DIR/awtrix.pid"
+  if [[ "$UNAME" == Darwin ]]; then
+    docker rm -f smokeos-awtrix >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT INT TERM
 
@@ -147,7 +150,7 @@ run_macos() {
 
   docker rm -f smokeos-awtrix >/dev/null 2>&1 || true
   docker run -d --name smokeos-awtrix \
-    -p "${PORT}:8080" -p "${DEMO_PORT}:8766" \
+    -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${DEMO_PORT}:8766" \
     -v "$ROOT:/smokeos:ro" \
     -v "$DATA_DIR:/data" \
     "$image" \
