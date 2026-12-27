@@ -2,6 +2,7 @@ import Foundation
 
 public enum CLICommand: Equatable, Sendable {
     case face(FaceExpression)
+    case panel
     case statusQuery
     case statusSet(DeviceStatus)
     case speak(String)
@@ -26,6 +27,7 @@ public enum CLIParseError: Error, Equatable, Sendable {
 public enum CLIParser: Sendable {
     public static let usage = """
     smoke face happy|neutral|thinking|listening|speaking|error|sleeping|focus|attention
+    smoke panel
     smoke status [idle|listening|processing|working|speaking|attention|completed|error|sleeping|focus]
     smoke speak "..."
     smoke display "..."
@@ -54,6 +56,7 @@ public enum CLIParser: Sendable {
                 throw CLIParseError.invalidFace(raw)
             }
             return .face(face)
+        case "panel" where rest.isEmpty: return .panel
         case "status":
             if rest.isEmpty { return .statusQuery }
             guard rest.count == 1, let status = DeviceStatus.parse(rest[0]) else {

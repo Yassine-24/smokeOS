@@ -43,6 +43,7 @@ targets.append(
         ]
     )
 )
+targets.append(.testTarget(name: "SmokeOSMacTests", dependencies: ["SmokeOSMac", "SmokeOSCore"]))
 #endif
 
 let package = Package(

@@ -35,6 +35,7 @@ class DemoState:
         self.text = ""
         self.unread = 0
         self.notice = ""
+        self.turn = ""
         self.seq = 0
         self.ask_id = 0
 
@@ -46,6 +47,7 @@ class DemoState:
                 "unread": self.unread,
                 "notice": self.notice,
                 "seq": self.seq,
+                "turn": self.turn,
             }
 
     def set(self, **fields: Any) -> dict[str, Any]:
@@ -58,16 +60,16 @@ class DemoState:
                 self.unread = max(0, int(fields["unread"]))
             if "notice" in fields:
                 self.notice = str(fields["notice"])
-            self.seq += 1
+            self.turn = str(fields.get("turn", ""))
+            self.seq = int(fields["seq"]) if "seq" in fields else self.seq + 1
             snap = {
                 "state": self.state,
                 "text": self.text,
                 "unread": self.unread,
                 "notice": self.notice,
                 "seq": self.seq,
+                "turn": self.turn,
             }
-        if snap["unread"] > 0 and snap["notice"]:
-            self.push_awtrix_notice(snap["notice"])
         return snap
 
     def bump(self) -> int:
@@ -78,19 +80,6 @@ class DemoState:
     def current(self, token: int) -> bool:
         with self.lock:
             return token == self.ask_id
-
-    def push_awtrix_notice(self, notice: str) -> None:
-        payload = json.dumps({"text": notice, "wakeup": True}).encode("utf-8")
-        req = urllib.request.Request(
-            self.awtrix + "/api/v1/notifications",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            urllib.request.urlopen(req, timeout=2).read()
-        except (urllib.error.URLError, TimeoutError, ValueError):
-            pass
 
     def show_smokeos(self) -> None:
         payload = json.dumps({"name": "smokeOS", "fast": True}).encode("utf-8")
@@ -147,6 +136,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         assert STATE is not None
+        if self.headers.get("Origin") or self.headers.get("Host", "").split(":")[0] != "127.0.0.1":
+            self._send(403, {})
+            return
         if self.path.split("?", 1)[0] == "/smokeos/state":
             self._send(200, STATE.snapshot())
             return
@@ -157,6 +149,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         assert STATE is not None
+        if self.headers.get("Origin") or self.headers.get("Host", "").split(":")[0] != "127.0.0.1":
+            self._send(403, {})
+            return
         path = self.path.split("?", 1)[0]
         try:
             body = self._read_json()

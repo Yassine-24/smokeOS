@@ -287,16 +287,20 @@ enum WhisperLocator {
         process.executableURL = binary
         process.arguments = ["-m", model.path, "-f", wav.path, "-nt", "-np"]
         let output = Pipe()
-        let error = Pipe()
         process.standardOutput = output
-        process.standardError = error
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            process.waitUntilExit()
         } catch {
             throw SpeechInputError.whisperFailed("could not launch")
         }
+        let limit = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
+        defer { limit.cancel() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         let text = String(data: data, encoding: .utf8) ?? ""
         if process.terminationStatus != 0 {
             throw SpeechInputError.whisperFailed("exit \(process.terminationStatus)")
@@ -390,5 +394,66 @@ enum WAVWriter {
         }
         try data.write(to: url, options: .atomic)
         return url
+    }
+}
+
+/// Recognize the clock's validated file without starting the Mac microphone.
+@MainActor
+final class ClockTranscriber {
+    private var task: SFSpeechRecognitionTask?
+    private var pending: CheckedContinuation<String, Error>?
+
+    func transcribe(_ audio: Data) async throws -> TranscriptPreview {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("smokeOS-\(UUID()).wav")
+        guard FileManager.default.createFile(atPath: url.path, contents: audio,
+                                             attributes: [.posixPermissions: 0o600]) else {
+            throw SpeechInputError.engineFailed
+        }
+        defer { try? FileManager.default.removeItem(at: url) }
+        let text: String
+        let engine: String
+        if let whisper = WhisperLocator.find() {
+            engine = "TC002 · whisper.cpp"
+            text = try await Task.detached {
+                try WhisperLocator.transcribe(binary: whisper.binary, model: whisper.model, wav: url)
+            }.value
+        } else {
+            let allowed = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { @Sendable status in
+                    continuation.resume(returning: status == .authorized)
+                }
+            }
+            guard allowed else { throw SpeechInputError.speechDenied }
+            guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
+                throw SpeechInputError.onDeviceUnavailable
+            }
+            engine = "TC002 · Apple on-device Speech"
+            let request = SFSpeechURLRecognitionRequest(url: url)
+            request.requiresOnDeviceRecognition = true
+            request.shouldReportPartialResults = false
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(45))
+                finish(nil)
+            }
+            defer { timeout.cancel(); task?.cancel(); task = nil }
+            text = try await withCheckedThrowingContinuation { continuation in
+                pending = continuation
+                task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
+                    guard result?.isFinal == true || error != nil else { return }
+                    let value = error == nil ? result?.bestTranscription.formattedString : nil
+                    Task { @MainActor in self?.finish(value) }
+                }
+            }
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw SpeechInputError.emptyTranscript }
+        return TranscriptPreview(text: trimmed, engine: engine)
+    }
+
+    private func finish(_ value: String?) {
+        guard let pending else { return }
+        self.pending = nil
+        if let value { pending.resume(returning: value) }
+        else { pending.resume(throwing: SpeechInputError.emptyTranscript) }
     }
 }

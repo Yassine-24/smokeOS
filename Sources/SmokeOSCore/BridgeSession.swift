@@ -135,6 +135,8 @@ public actor BridgeSession {
         case .face(let face):
             setFace(face)
             return IPCResponse(ok: true, message: "Face set to \(face.rawValue).", status: status.rawValue, face: face.rawValue)
+        case .panel:
+            return IPCResponse(ok: false, message: "Panel requires the menu-bar app.")
         case .statusQuery:
             var message = "status=\(status.displayName) mode=\(mode.rawValue)"
             if let timer = localEngine.timer {
@@ -171,7 +173,7 @@ public actor BridgeSession {
     }
 
     /// Ask Smoke, or handle a local command. Never resends automatically.
-    public func ask(_ rawQuestion: String) async -> AskResult {
+    public func ask(_ rawQuestion: String, fromClock: Bool = false) async -> AskResult {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         if question.isEmpty {
             return fail("Type or speak a question first.", local: true)
@@ -189,6 +191,7 @@ public actor BridgeSession {
         }
 
         if let request = AppLaunchParser.parse(question) {
+            if fromClock { return fail("Open apps from the Mac only.", local: true) }
             return await launchApprovedApp(request)
         }
 

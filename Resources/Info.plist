@@ -19,15 +19,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.1</string>
+	<string>0.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>smokeOS receives microphone recordings from your paired TC002 and shares replies over home Wi-Fi.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>smokeOS uses the Mac microphone only while you dictate. Audio stays on this Mac.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

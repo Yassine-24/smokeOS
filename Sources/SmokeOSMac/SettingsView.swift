@@ -49,6 +49,28 @@ struct SettingsView: View {
             generalSection
         case .slack:
             slackSection
+        case .clock:
+            settingsCard {
+                Text("Use trusted home Wi-Fi only. The clock key, audio and display travel over local HTTP.")
+                    .foregroundStyle(.secondary)
+                TextField("TC002 IPv4 address", text: $model.clockIP)
+                HStack {
+                    Button(model.clockEnabled ? "Apply address" : "Enable Wi-Fi") {
+                        model.configureClock(enabled: true)
+                    }
+                    if model.clockEnabled {
+                        Button("Disable") { model.configureClock(enabled: false) }
+                    }
+                }
+                if model.clockEnabled {
+                    Divider()
+                    HStack {
+                        Button("Copy clock key") { model.copyClockKey() }
+                        Button("Replace key") { model.configureClock(enabled: true, rotate: true) }
+                    }
+                }
+                Text(model.clockStatus).font(.callout)
+            }
         case .voice:
             voiceSection
         case .apps:
@@ -304,6 +326,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case general
     case slack
     case voice
+    case clock
     case apps
 
     var id: String { rawValue }
@@ -312,6 +335,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "General"
         case .slack: return "Slack connection"
+        case .clock: return "TC002"
         case .voice: return "Voice"
         case .apps: return "Apps"
         }
@@ -321,6 +345,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "gearshape"
         case .slack: return "bubble.left.and.bubble.right"
+        case .clock: return "clock"
         case .voice: return "mic"
         case .apps: return "square.grid.2x2"
         }

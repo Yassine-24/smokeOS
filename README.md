@@ -1,10 +1,8 @@
-# smokeOS Phase 2
+# smokeOS
 
-smokeOS is a lightweight native macOS menu-bar companion. It keeps the verified Phase 1 Slack route to the existing ChatGPT personal Dot named Smoke, and it adds a 52×16 simulator for the Ulanzi TC002 Pixbar Smart Pixel Clock II. The character stays named Smoke.
+smokeOS connects a 52×16 Ulanzi TC002 to the existing Smoke assistant via the native Mac menu-bar app and private Slack channel. Only the assistant is ported to Berry. Start with the **[Mac preview and TC002 setup guide](SETUP.md)** for the browser editor, microphone, pairing, recovery, and campus limitations.
 
-The physical TC002 is not required. Phase 2 does not implement firmware, Bluetooth, or dashboard integrations. Voice uses the Mac microphone. The simulator does not assume the clock has a microphone or speaker.
-
-The Berry port of the smokeOS assistant lives in `Berry/smokeOS.be`. It runs on the official AWTRIX NG v1.3.0 Linux runtime at 52×16. The existing Mac app and its Swift simulator stay in place. Busy Clock, Timer, Aquarium, and the other sample apps are not part of this Berry port.
+The Docker-free preview runs AWTRIX NG v1.3.0’s Berry engine and web UI using an adapted macOS script runner. The official Linux simulator is optional. The separate Swift simulator retains its own controls. No physical TC002 verification yet.
 
 ## Phase 1 summary
 
@@ -13,7 +11,7 @@ Phase 1 proved a terminal Slack bridge:
 - Slack app: **Smoke Bridge Probe**
 - Official OAuth user token with only `chat:write` and `groups:history`
 - One new top-level message to private channel `#smokeos-test` (`C0D0BLGA8QH`)
-- Message format: mention Smoke `<@U0D09EK1C4S>`, the question, a concise-answer instruction, and `End your reply with DONE <fresh 8 hex chars>`
+- Message format: mention Smoke `<@U0D09EK1C4S>`, the question, and `End your reply with DONE <fresh 8 hex chars>`
 - Smoke replies in a new thread under that message, and sometimes in the main channel
 - Reads use `conversations.replies` with `ts` equal to the sent message, plus `conversations.history` as a fallback
 - Only a newer message authored by Smoke `U0D09EK1C4S` that contains the exact fresh marker is accepted
@@ -28,11 +26,11 @@ Verified live checks on 2026-12-26 returned answers such as `Neptune. DONE e79af
 
 The old Phase 1 terminal helpers were removed. Use **Sign in with Slack** in smokeOS Settings.
 
-## What Phase 2 adds
+## Mac features
 
 - Native Swift / SwiftUI menu-bar app
 - Demo / offline mode by default, so nothing is sent until live Slack is explicitly enabled
-- Typed questions and hold-to-talk on the Mac
+- Typed questions, click-to-toggle Mac dictation and hold-to-talk on the Swift simulator
 - Full answers with the completion marker removed, plus latency and clear errors
 - Pixel-accurate 52×16 TC002 simulator with an AWTRIX NG clock, status screen, custom app switcher, Hub-inspired sample apps, animated Smoke face, scrolling or paging, knob, buttons, keyboard, and disconnect/reconnect
 - Local commands such as timers that never contact Smoke
@@ -127,7 +125,7 @@ Slack replies are display text only. The app never executes commands from Slack 
 
 ## Voice
 
-In the Mac window, click **Dictate** once to start recording and click again to stop. An elapsed timer appears while recording. Escape cancels. The simulator dial, Space in the simulator window, and a later physical dial stay hold-to-talk: press to start, release to stop. The two input methods do not start or stop each other. Recording stops automatically at 60 seconds.
+In the Mac window, click **Dictate** once to start recording and click again to stop. An elapsed timer appears while recording. Escape cancels. The simulator dial, Space in the simulator window, stay hold-to-talk, with release to stop. On the TC002, AWTRIX starts the assistant on a dial hold and stops recording after silence. The two input methods do not start or stop each other. Recording stops automatically at 60 seconds.
 
 1. If `whisper-cli` / `whisper-cpp` and a local ggml model are installed, recognition runs locally with whisper.cpp
 2. Otherwise Apple Speech is used with `requiresOnDeviceRecognition = true`
@@ -221,7 +219,7 @@ A local test notification can be added from the simulator in demo or live mode. 
 
 ## Device interface
 
-`SmokeDevice` is the hardware boundary for a later BLE phase. The simulator implements it. `BLESmokeDevice` is a stub that reports `notImplemented`. Phase 2 does not assume TC002 microphone or speaker capabilities.
+`SmokeDevice` is the hardware boundary for a later BLE phase. The simulator implements it. `BLESmokeDevice` is a stub that reports `notImplemented`. The physical TC002 uses a separate Wi-Fi path in ClockServer and Berry/smokeOS.be.
 
 ## Tests
 
@@ -249,72 +247,10 @@ Sources/smoke/           local CLI
 Tests/SmokeOSCoreTests/
 Scripts/build-app.sh
 Berry/smokeOS.be           AWTRIX NG Berry assistant
-Scripts/run-smokeos-sim.sh official AWTRIX Linux simulator
+Scripts/run-smokeos-sim.sh native AWTRIX preview or Linux simulator
 docs/                      Original plan and validation notes (kept locally, not published)
 ```
 
-## AWTRIX NG Berry simulator
+## AWTRIX NG Berry assistant
 
-This path runs the same Berry script that will later go on the Ulanzi TC002. It uses the official AWTRIX NG Linux runtime pinned to **v1.3.0**, at 52×16. Speech recognition, Slack credentials, and token renewal stay in the Mac app. The Berry script only draws Smoke and polls a local JSON state URL. It never stores credentials, never talks to Slack, and never runs commands from replies.
-
-The headless Linux simulator has no knob, buttons, microphone, or speaker. Demo commands mock listening, thinking, replies, errors, and unread updates.
-
-### One command on macOS or Linux
-
-Apple silicon Mac, macOS 27.2.1:
-
-1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it.
-2. From this folder:
-
-```bash
-chmod +x Scripts/*.sh
-./Scripts/run-smokeos-sim.sh
-```
-
-The first run builds an AWTRIX NG v1.3.0 image. Later runs reuse it. Leave that window open. Open http://127.0.0.1:8080 to see the 52×16 panel.
-
-Linux uses the same command. It builds `awtrix-linux` from the v1.3.0 source if needed. Install a C++ compiler, CMake, OpenSSL headers, and Python 3 first.
-
-### Demo states
-
-The simulator has no physical controls, so trigger states from another terminal:
-
-```bash
-./Scripts/smokeos-demo.sh idle
-./Scripts/smokeos-demo.sh listening
-./Scripts/smokeos-demo.sh thinking
-./Scripts/smokeos-demo.sh reply "NEPTUNE."
-./Scripts/smokeos-demo.sh long
-./Scripts/smokeos-demo.sh error
-./Scripts/smokeos-demo.sh notify
-./Scripts/smokeos-demo.sh ask
-```
-
-`ask` plays a mocked listen → think → reply sequence. Nothing is sent to Slack.
-
-The Mac app, or any later driver, can `POST` the same JSON the script already polls:
-
-```json
-{"state":"reply","text":"Neptune.","unread":0,"notice":"","seq":1}
-```
-
-`state` is `idle`, `listening`, `thinking`, `reply`, or `error`. `unread` is the waiting Smoke update count. Increase `seq` for every new reply or error, even when the text is unchanged. The clock shows each `seq` only once. Keep this URL on the Mac. Do not put Slack tokens in it.
-
-### Upload to the TC002 later
-
-1. Put the clock and the Mac on the same network. Find the clock address in the AWTRIX web UI.
-2. Upload the script:
-
-```bash
-./Scripts/upload-smokeos.sh http://<clock-ip>
-```
-
-3. In the clock web UI, open **System → Voice assistant** and pick **smokeOS**.
-4. Open the smokeOS app settings and set **Mac smokeOS URL** to `http://<mac-lan-ip>:8766/smokeos/state`. `127.0.0.1` is the clock itself, so it only works in the simulator.
-5. Hold the dial for half a second. AWTRIX opens smokeOS as the voice assistant. Left, right, select, and the knob keep the default AWTRIX NG jobs. Hold select to leave the app.
-
-Until the Mac app serves that JSON URL, use the demo server on the Mac and point the clock at it. Holding the dial starts smokeOS through AWTRIX. Speech still happens on the Mac.
-
-## Later phases
-
-Physical TC002 hardware, firmware, BLE, and dashboard integrations are out of scope for Phase 2.
+See [SETUP.md](SETUP.md) for commands and the firmware checklist. In connected mode the preview reads only the current user's panel snapshot through the existing Unix socket. The real clock uses a separate, opt-in Wi-Fi listener. The panel shows replies once per sequence, two lines per page, at 960 ms intervals. The full answer remains on the Mac.

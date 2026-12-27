@@ -4,8 +4,8 @@ import SmokeOSCore
 @main
 enum SmokeCLI {
     static func main() {
-        LegacyDataMigration.migrateIfNeeded()
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.first != "panel" { LegacyDataMigration.migrateIfNeeded() }
         do {
             let command = try CLIParser.parse(args)
             if case .help = command {
@@ -36,7 +36,7 @@ enum SmokeCLI {
         defer { UnixSocket.closeQuietly(fd) }
         try UnixSocket.assertCurrentUser(fd)
         try UnixSocket.writeAll(fd, data: try IPCCodec.encode(request))
-        let data = try UnixSocket.readLine(fd)
+        let data = try UnixSocket.readLine(fd, limit: 16384)
         return try IPCCodec.decodeResponse(data)
     }
 }

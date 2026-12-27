@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import CryptoKit
 import Foundation
 @preconcurrency import Network
 import SmokeOSCore
@@ -42,12 +43,23 @@ final class AppModel: ObservableObject {
     let simulator = TC002Simulator()
     let playback = SpeechPlayback()
     let holdToTalk = HoldToTalk()
-    let inbox = NotificationEngine()
+    let inbox: NotificationEngine
+    private let answersURL: URL
+    private let transcribeClock: @MainActor (Data) async throws -> TranscriptPreview
 
     private let keychain = KeychainTokenStore()
     private var credentialSession: CredentialSession?
     private var liveClient: SlackHTTPClient?
     private var ipc: IPCServer?
+    private var panel = SmokePanel()
+    private var clockServer: ClockServer?
+    private var clockGeneration = UUID()
+    private var recentAudio = [Data]()
+    private let pairing = KeychainTokenStore(service: "app.smokeos.smokeOS.clock", account: "TC002")
+    @Published var clockIP = UserDefaults.standard.string(forKey: "TC002Address") ?? ""
+    @Published var clockStatus = "Wi-Fi connection off"
+    @Published private(set) var clockEnabled = false
+
     private var tick = 0
     private var scrollOffset = 0
     private var pageIndex = 0
@@ -80,9 +92,19 @@ final class AppModel: ObservableObject {
     var isDialHolding: Bool { voiceSource == .dialHold && isListening }
     var recordingElapsedLabel: String { VoiceInputPolicy.elapsedLabel(recordingElapsed) }
 
-    init() {
+    convenience init() {
         LegacyDataMigration.migrateIfNeeded()
-        let loaded = AppSettings.load()
+        self.init(settings: AppSettings.load(), inbox: NotificationEngine(), answersURL: SmokeConfig.recentAnswersURL) {
+            try await ClockTranscriber().transcribe($0)
+        }
+        Task { await bootstrap() }
+    }
+
+    init(settings loaded: AppSettings, inbox: NotificationEngine, answersURL: URL,
+         transcribeClock: @escaping @MainActor (Data) async throws -> TranscriptPreview) {
+        self.inbox = inbox
+        self.answersURL = answersURL
+        self.transcribeClock = transcribeClock
         settings = loaded
         presentation = loaded.textPresentation
         modeText = loaded.liveSlackEnabled ? "live" : "demo"
@@ -91,7 +113,6 @@ final class AppModel: ObservableObject {
             appLauncher: WorkspaceAppLauncher(),
             appCatalog: InstalledAppCatalog()
         )
-        Task { await bootstrap() }
     }
 
     func bootstrap() async {
@@ -107,6 +128,7 @@ final class AppModel: ObservableObject {
         await recoverSlackConnection()
         startTokenMaintenance()
         startIPC()
+        if UserDefaults.standard.bool(forKey: "TC002Enabled") { configureClock(enabled: true) }
         startAnimation()
         startMonitors()
         if settings.liveSlackEnabled {
@@ -120,11 +142,96 @@ final class AppModel: ObservableObject {
         await render()
     }
 
+    func configureClock(enabled: Bool, rotate: Bool = false) {
+        clockGeneration = UUID()
+        clockServer?.stop()
+        clockServer = nil
+        clockEnabled = false
+        guard enabled else {
+            UserDefaults.standard.set(false, forKey: "TC002Enabled")
+            clockStatus = "Wi-Fi connection off"
+            return
+        }
+        guard let peer = ClockServer.privateAddress(clockIP) else {
+            UserDefaults.standard.set(false, forKey: "TC002Enabled")
+            clockStatus = "Enter the TC002’s private IPv4 address."
+            return
+        }
+        do {
+            let data: Data
+            if !rotate, let saved = try pairing.loadData() {
+                data = saved
+            } else {
+                data = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+                try pairing.saveData(data)
+            }
+            clockServer = try ClockServer(peer: peer, key: data.base64EncodedString()) { [weak self] request in
+                self?.handleClock(request) ?? (503, Data())
+            } status: { [weak self] message in self?.clockStatus = message }
+            clockEnabled = true
+            UserDefaults.standard.set(clockIP, forKey: "TC002Address")
+            UserDefaults.standard.set(true, forKey: "TC002Enabled")
+        } catch { clockStatus = "Could not open the Wi-Fi connection or access the pairing key." }
+    }
+
+    func copyClockKey() {
+        guard clockEnabled, let data = try? pairing.loadData() else {
+            clockStatus = "Pairing key unavailable."
+            return
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(data.base64EncodedString(), forType: .string)
+        let revision = board.changeCount
+        clockStatus = "Clock key copied for 60 seconds. Paste in AWTRIX → smokeOS → API keys."
+        Task {
+            try? await Task.sleep(for: .seconds(60))
+            if board.changeCount == revision { board.clearContents() }
+        }
+    }
+
+    func handleClock(_ request: ClockRequest) -> (Int, Data) {
+        switch request {
+        case .state:
+            return (200, (try? JSONEncoder().encode(panel)) ?? Data())
+        case .audio(let audio):
+            guard !isBusy, !isListening, voiceSource == nil else { return (409, Data()) }
+            let hash = Data(CryptoKit.SHA256.hash(data: audio))
+            guard !recentAudio.contains(hash) else { return (409, Data()) }
+            recentAudio = Array(recentAudio.suffix(15)) + [hash]
+            let turn = UUID().uuidString
+            let generation = clockGeneration
+            let live = settings.liveSlackEnabled
+            isBusy = true
+            panel.show(.thinking, turn: turn)
+            Task {
+                do {
+                    let preview = try await transcribeClock(audio)
+                    guard clockGeneration == generation, settings.liveSlackEnabled == live else {
+                        throw CancellationError()
+                    }
+                    speechEngine = preview.engine
+                    question = preview.text
+                    await ask(preview.text, turn: turn)
+                } catch {
+                    isBusy = false
+                    errorText = error.localizedDescription
+                    panel.show(.error, "VOICE ERROR. CHECK MAC", turn: turn)
+                    await presentDeferredNotifications()
+                }
+            }
+            return (202, Data(turn.utf8))
+        default: return (400, Data())
+        }
+    }
+
     func askTyped() async {
         await ask(question)
     }
 
-    func ask(_ text: String) async {
+    func ask(_ text: String, turn: String = "") async {
+        guard voiceSource == nil, !isListening, !isBusy || !turn.isEmpty else { return }
+        panel.show(.thinking, turn: turn)
         isBusy = true
         errorText = ""
         answer = ""
@@ -141,10 +248,10 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
-        let result = await session.ask(text)
+        let result = await session.ask(text, fromClock: !turn.isEmpty)
         watch.cancel()
         await rememberQuestion(from: result)
-        await apply(result)
+        await apply(result, turn: turn)
         if result.error?.contains("Reconnect Slack") == true {
             await handleCredentialRenewalFailure(SlackTransportError.reconnectRequired)
         } else {
@@ -156,6 +263,8 @@ final class AppModel: ObservableObject {
     }
 
     func checkAgain() async {
+        guard !isBusy, !isListening else { return }
+        panel.show(.thinking)
         isBusy = true
         let result = await session.checkAgain()
         await rememberQuestion(from: result)
@@ -187,6 +296,7 @@ final class AppModel: ObservableObject {
     }
 
     func cancelRecording() {
+        if isListening { panel.show(.idle) }
         recordingClock?.cancel()
         recordingClock = nil
         holdToTalk.cancel()
@@ -593,7 +703,7 @@ final class AppModel: ObservableObject {
         if recentAnswers.count > 8 {
             recentAnswers = Array(recentAnswers.prefix(8))
         }
-        Self.saveRecentAnswers(recentAnswers)
+        saveRecentAnswers(recentAnswers)
     }
 
     private static func loadRecentAnswers() -> [String] {
@@ -604,17 +714,21 @@ final class AppModel: ObservableObject {
         return answers
     }
 
-    private static func saveRecentAnswers(_ answers: [String]) {
+    private func saveRecentAnswers(_ answers: [String]) {
         do {
-            try FileManager.default.createDirectory(at: SmokeConfig.recentAnswersURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: answersURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(answers)
-            try data.write(to: SmokeConfig.recentAnswersURL, options: .atomic)
+            try data.write(to: answersURL, options: .atomic)
         } catch {
             // Recent answers are a convenience for the dial and should not interrupt the app.
         }
     }
 
     func applyCLI(_ command: CLICommand) async -> IPCResponse {
+        if case .panel = command {
+            let data = (try? JSONEncoder().encode(panel)) ?? Data()
+            return IPCResponse(ok: true, message: String(decoding: data, as: UTF8.self))
+        }
         let response = await session.applyCLI(command)
         status = await session.status
         displayText = await session.displayText
@@ -631,6 +745,7 @@ final class AppModel: ObservableObject {
                 awtrix.showNotification(text, recording: isListening)
             }
         } else if case .display(let text) = command {
+            if !isBusy && !isListening { panel.show(.reply, text) }
             beginReplyDisplay(text)
             if !awtrix.smokeOSActive {
                 awtrix.showAnswer(text)
@@ -643,11 +758,12 @@ final class AppModel: ObservableObject {
     }
 
     private func startRecording(source: VoiceInputSource) async {
-        guard VoiceInputPolicy.canStart(active: voiceSource, requested: source) else { return }
+        guard !isBusy, VoiceInputPolicy.canStart(active: voiceSource, requested: source) else { return }
         errorText = ""
         do {
-            try await holdToTalk.start()
             voiceSource = source
+            try await holdToTalk.start()
+            panel.show(.listening)
             isListening = true
             speechEngine = holdToTalk.engineName
             status = .listening
@@ -659,6 +775,7 @@ final class AppModel: ObservableObject {
             await render()
         } catch {
             holdToTalk.cancel()
+            panel.show(.error, "CHECK MIC")
             voiceSource = nil
             isListening = false
             errorText = error.localizedDescription
@@ -673,6 +790,7 @@ final class AppModel: ObservableObject {
         recordingClock = nil
         do {
             let preview = try await holdToTalk.finish()
+            panel.show(.idle)
             transcriptPreview = preview.text
             speechEngine = preview.engine
             question = preview.text
@@ -696,6 +814,7 @@ final class AppModel: ObservableObject {
             }
         } catch {
             holdToTalk.cancel()
+            panel.show(.error, "CHECK MIC")
             isListening = false
             voiceSource = nil
             recordingElapsed = 0
@@ -723,7 +842,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func apply(_ result: AskResult) async {
+    private func apply(_ result: AskResult, turn: String = "") async {
+        panel.show(result.ok ? .reply : .error, result.ok ? result.answer : "CHECK MAC", turn: turn)
         canCheckAgain = result.canCheckAgain
         modeText = result.mode.rawValue
         if result.ok {
@@ -874,6 +994,7 @@ final class AppModel: ObservableObject {
         unreadCount = await inbox.unreadCount
         awtrix.unreadCount = unreadCount
         notifications = await inbox.allNotifications
+        panel.update(unread: unreadCount, notice: notifications.last(where: { !$0.read })?.text ?? "")
         if unreadCount == 0 {
             showingNotifications = showingNotifications && !notifications.isEmpty
         }

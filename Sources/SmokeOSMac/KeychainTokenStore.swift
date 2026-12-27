@@ -18,6 +18,11 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
     }
 
     func load() throws -> SlackCredential? {
+        guard let data = try loadData() else { return nil }
+        return try JSONDecoder().decode(SlackCredential.self, from: data)
+    }
+
+    func loadData() throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -36,11 +41,14 @@ final class KeychainTokenStore: TokenStore, @unchecked Sendable {
         guard let data = item as? Data else {
             throw KeychainTokenStoreError.invalidData
         }
-        return try JSONDecoder().decode(SlackCredential.self, from: data)
+        return data
     }
 
     func save(_ credential: SlackCredential) throws {
-        let data = try JSONEncoder().encode(credential)
+        try saveData(JSONEncoder().encode(credential))
+    }
+
+    func saveData(_ data: Data) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

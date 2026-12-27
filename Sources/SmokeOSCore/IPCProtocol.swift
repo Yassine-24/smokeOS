@@ -15,6 +15,7 @@ public struct IPCRequest: Equatable, Sendable, Codable {
         switch command {
         case .face(let face):
             return IPCRequest(op: "face", value: face.rawValue)
+        case .panel: return IPCRequest(op: "panel")
         case .statusQuery:
             return IPCRequest(op: "status")
         case .statusSet(let status):
@@ -68,6 +69,7 @@ public enum IPCCodec: Sendable {
         switch request.op {
         case "face":
             return try CLIParser.parse(["face", request.value ?? ""])
+        case "panel" where request.value == nil: return .panel
         case "status":
             if let value = request.value, !value.isEmpty {
                 return try CLIParser.parse(["status", value])

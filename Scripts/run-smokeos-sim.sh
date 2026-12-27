@@ -1,5 +1,5 @@
 #!/bin/bash
-# Start the official AWTRIX NG v1.3.0 simulator with the smokeOS Berry script.
+# Start the local Mac preview or official AWTRIX NG v1.3.0 Linux simulator.
 # One command on Linux or Apple silicon macOS:
 #   ./Scripts/run-smokeos-sim.sh
 set -euo pipefail
@@ -13,8 +13,22 @@ DEMO_PORT="${SMOKEOS_DEMO_PORT:-8766}"
 DATA_DIR="${SMOKEOS_AWTRIX_DATA:-$CACHE/data}"
 PID_DIR="$CACHE/run"
 UNAME="$(uname -s)"
+MODE="${1:---demo}"
+[[ "$MODE" == --demo || "$MODE" == --mac ]] || { echo "Use --demo or --mac"; exit 1; }
+if [[ "$MODE" == --mac && ! -x "$ROOT/dist/smoke" ]]; then
+  echo "Run ./Scripts/build-app.sh and open dist/smokeOS.app first." >&2
+  exit 1
+fi
+DOCKER_SIM="${SMOKEOS_DOCKER:-0}"
+CONTAINER=""
 
 mkdir -p "$CACHE" "$DATA_DIR" "$PID_DIR"
+for port in "$PORT" "$DEMO_PORT"; do
+  if curl --noproxy '*' -s --max-time 1 "http://127.0.0.1:$port/" >/dev/null; then
+    echo "Port $port is already in use. Stop the previous preview first." >&2
+    exit 1
+  fi
+done
 
 need() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -36,35 +50,23 @@ wait_http() {
   return 1
 }
 
-stop_pidfile() {
-  local file="$1"
-  if [[ -f "$file" ]]; then
-    local pid
-    pid="$(cat "$file" || true)"
-    if [[ -n "${pid}" ]] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
-    fi
-    rm -f "$file"
-  fi
-}
-
 cleanup() {
-  stop_pidfile "$PID_DIR/demo.pid"
-  stop_pidfile "$PID_DIR/awtrix.pid"
-  if [[ "$UNAME" == Darwin ]]; then
-    docker rm -f smokeos-awtrix >/dev/null 2>&1 || true
-  fi
+  for pid in ${mirror_pid:-} ${demo_pid:-} ${awtrix_pid:-}; do
+    kill "$pid" 2>/dev/null || true
+  done
+  if [[ -n "$CONTAINER" ]]; then docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 0' INT TERM
 
 start_demo() {
   local bind="$1"
   python3 "$ROOT/Scripts/smokeos_demo_server.py" \
     --host "$bind" --port "$DEMO_PORT" --awtrix "http://127.0.0.1:${PORT}" \
     >"$PID_DIR/demo.log" 2>&1 &
-  echo $! >"$PID_DIR/demo.pid"
+  demo_pid=$!
   wait_http "http://127.0.0.1:${DEMO_PORT}/smokeos/health"
+  kill -0 "$demo_pid"
 }
 
 upload_script() {
@@ -72,26 +74,35 @@ upload_script() {
 }
 
 print_ready() {
-  cat <<EOF
-smokeOS is running in the AWTRIX NG ${AWTRIX_TAG} simulator.
+  echo "smokeOS • AWTRIX NG $AWTRIX_TAG • 52×16 • http://127.0.0.1:$PORT"
+  if [[ "$MODE" == --mac ]]; then
+    python3 "$ROOT/Scripts/smokeos-mirror.py" "$ROOT/dist/smoke" "$DEMO_PORT" &
+    mirror_pid=$!
+    echo "Ask in the smokeOS menu-bar app. Check Live Slack before sending."
+  else
+    echo "Offline preview. Try ./Scripts/smokeos-demo.sh ask in another terminal."
+  fi
+  echo "Keep this window open. Ctrl+C stops the preview."
+}
 
-Web UI:     http://127.0.0.1:${PORT}
-Demo state: http://127.0.0.1:${DEMO_PORT}/smokeos/state
-
-The Linux simulator has no knob, buttons, microphone, or speaker.
-Drive the assistant with:
-
-  ./Scripts/smokeos-demo.sh idle
-  ./Scripts/smokeos-demo.sh listening
-  ./Scripts/smokeos-demo.sh thinking
-  ./Scripts/smokeos-demo.sh reply "NEPTUNE."
-  ./Scripts/smokeos-demo.sh long
-  ./Scripts/smokeos-demo.sh error
-  ./Scripts/smokeos-demo.sh notify
-  ./Scripts/smokeos-demo.sh ask
-
-Leave this window open. Ctrl+C stops the simulator.
-EOF
+run_native_mac() {
+  local src="$CACHE/mac-v1.3.0"
+  local bin="$src/.pio/mac/awtrix-script-runner"
+  need brew "Install Homebrew and openssl@3."
+  need python3 "Install Python 3."
+  if [[ ! -x "$bin" || "$ROOT/Scripts/smokeos-preview-mac.sh" -nt "$bin" ]]; then
+    "$ROOT/Scripts/smokeos-preview-mac.sh" "$src"
+  fi
+  start_demo "127.0.0.1"
+  # The upstream argument parser still requires the remote role's three options.
+  "$bin" --data "$DATA_DIR" --port "$PORT" --width 52 --height 16 \
+    --webui "$src/webui/index.html" --clock preview --key-file /dev/null --clock-url http://127.0.0.1 \
+    >"$PID_DIR/awtrix.log" 2>&1 &
+  awtrix_pid=$!
+  wait_http "http://127.0.0.1:$PORT/api/v1/display/screen"
+  upload_script
+  print_ready
+  wait "$awtrix_pid"
 }
 
 run_linux() {
@@ -127,11 +138,11 @@ run_linux() {
     --width 52 --height 16 \
     --webui "$src/webui/index.html" \
     >"$PID_DIR/awtrix.log" 2>&1 &
-  echo $! >"$PID_DIR/awtrix.pid"
+  awtrix_pid=$!
   wait_http "http://127.0.0.1:${PORT}/api/v1/display/screen"
   upload_script
   print_ready
-  wait "$(cat "$PID_DIR/awtrix.pid")"
+  wait "$awtrix_pid"
 }
 
 run_macos() {
@@ -142,16 +153,15 @@ run_macos() {
     exit 1
   fi
 
-  local image="smokeos-awtrix-linux:1.3.0"
+  local image="smokeos-awtrix-linux:1.3.0-2"
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     echo "Building the AWTRIX NG ${AWTRIX_TAG} simulator image. This happens once."
     docker build -t "$image" -f "$ROOT/docker/awtrix-linux.Dockerfile" "$ROOT"
   fi
 
-  docker rm -f smokeos-awtrix >/dev/null 2>&1 || true
-  docker run -d --name smokeos-awtrix \
+  CONTAINER=$(docker run -d --name smokeos-awtrix \
     -p "127.0.0.1:${PORT}:8080" -p "127.0.0.1:${DEMO_PORT}:8766" \
-    -v "$ROOT:/smokeos:ro" \
+    -v "$ROOT/Scripts:/smokeos/Scripts:ro" -v "$ROOT/Berry:/smokeos/Berry:ro" \
     -v "$DATA_DIR:/data" \
     "$image" \
     bash -lc '
@@ -167,9 +177,10 @@ run_macos() {
       done
       /smokeos/Scripts/upload-smokeos.sh http://127.0.0.1:8080 >/dev/null
       wait
-    ' >/dev/null
+    ')
 
   wait_http "http://127.0.0.1:${PORT}/api/v1/display/screen"
+  wait_http "http://127.0.0.1:${DEMO_PORT}/smokeos/health"
   print_ready
   echo
   echo "Docker container: smokeos-awtrix"
@@ -178,7 +189,7 @@ run_macos() {
 
 case "$UNAME" in
   Linux) run_linux ;;
-  Darwin) run_macos ;;
+  Darwin) if [[ "$DOCKER_SIM" == 1 ]]; then run_macos; else run_native_mac; fi ;;
   *)
     echo "This simulator helper supports Linux and macOS." >&2
     exit 1
