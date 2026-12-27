@@ -240,6 +240,25 @@ A local test notification can be added from the simulator in demo or live mode. 
 
 `SmokeDevice` is the hardware boundary for a later BLE phase. The simulator implements it. `BLESmokeDevice` is a stub that reports `notImplemented`. The physical TC002 uses a separate Wi-Fi path in ClockServer and Berry/smokeOS.be.
 
+### UCF handoff simulation
+
+Run this offline on the Mac. No Windows PC, clock, Bluetooth pairing, Slack login or running app is required.
+
+```bash
+cd ~/Documents/smokeOS
+swift test --filter ClockHandoffTests
+```
+
+[ClockHandoff](Sources/SmokeOSCore/ClockHandoff.swift) models one clock and two competing computers in memory. The [tests](Tests/SmokeOSCoreTests/ClockHandoffTests.swift) use mock Slack and a short synthetic WAV with a fixed transcript. The installed Mac app, home Wi-Fi path and Berry scripts are unchanged. BLE, Windows sign-in and persistence across clock restarts still require later work.
+
+[Shared examples](Tests/Fixtures/HandoffCases.json) for both companions use these rules.
+
+- Read the readiness snapshots in order. A local host can handle demo turns. Live turns require an online host. Keep the current eligible host, prefer the Mac on a tie and assign a fresh link ID on reconnect.
+- Decode the base64 WAV. Each chunk indexes its bytes by offset and length. The next offset acknowledges contiguous data. Only one complete, valid file can reach transcription.
+- Each new question gets a UUID. In the permission cases, former and current refer to the IDs from before and after reconnecting. The clock records the DONE marker before granting one send to the active link.
+- Repeat each disconnect in both directions. Before permission, discard partial work and ask again. After permission, only look up the original post and its reply. A lost grant can leave zero posts. Abandoning the turn never resends it.
+- Replay the notification timestamp on both links. Only one banner should appear. The model keeps the last 64 displayed IDs in memory. Replies and updates are display content only.
+
 ## Tests
 
 ```bash

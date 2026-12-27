@@ -1,0 +1,39 @@
+{
+  "readiness": [
+    {"mac":"unavailable", "windows":"unavailable", "owner":null},
+    {"mac":"online",      "windows":"online",      "owner":"mac"},
+    {"mac":"local",       "windows":"online",      "owner":"windows"},
+    {"mac":"online",      "windows":"online",      "owner":"windows"},
+    {"mac":"online",      "windows":"unavailable", "owner":"mac"},
+    {"mac":"unavailable", "windows":"local",       "owner":null},
+    {"mac":"unavailable", "windows":"online",      "owner":"windows"}
+  ],
+  "wavBase64":"UklGRjgAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YRQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "chunks": [
+    {"offset":0,  "length":16, "result":"next:16"},
+    {"offset":0,  "length":16, "result":"next:16"},
+    {"offset":32, "length":32, "result":"rejected"},
+    {"offset":16, "length":16, "result":"next:32"},
+    {"offset":32, "length":32, "result":"transcribe"},
+    {"offset":32, "length":32, "result":"rejected"}
+  ],
+  "question":"Name one planet",
+  "marker":"DONE c0ffee01",
+  "permissions": [
+    {"link":"former",  "turn":"current", "allowed":false},
+    {"link":"current", "turn":"former",  "allowed":false},
+    {"link":"current", "turn":"current", "allowed":true},
+    {"link":"current", "turn":"current", "allowed":false}
+  ],
+  "answer":"Neptune.",
+  "notification":{"ts":"1001.000001","text":"An update"},
+  "disconnects": [
+    {"after":"begin",        "posts":0, "result":"ASK AGAIN"},
+    {"after":"partial",      "posts":0, "result":"ASK AGAIN"},
+    {"after":"transcribe",   "posts":0, "result":"ASK AGAIN"},
+    {"after":"grant",        "posts":0, "result":"LOOKUP"},
+    {"after":"post",         "posts":1, "result":"Neptune."},
+    {"after":"receipt",      "posts":1, "result":"Neptune."},
+    {"after":"reply",        "posts":1, "result":"Neptune."}
+  ]
+}
