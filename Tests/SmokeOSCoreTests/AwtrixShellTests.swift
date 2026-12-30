@@ -268,7 +268,7 @@ final class AwtrixShellTests: XCTestCase {
         let sliding = AwtrixRenderer.render(shell: shell, now: t0.addingTimeInterval(0.12), calendar: calendar)
         let settled = AwtrixRenderer.render(shell: shell, now: t0.addingTimeInterval(0.4), calendar: calendar)
         XCTAssertNotEqual(sliding.checksum(), settled.checksum())
-        XCTAssertTrue(PixelFace.hasHeadphonePixels(in: settled, originX: 2, originY: 2))
+        XCTAssertTrue(PixelFace.hasHeadphonePixels(in: settled, originX: 2, originY: SimulatorRenderer.restOriginY))
 
         openSwitcherApp(&shell, .busy)
         let busy = AwtrixRenderer.render(shell: shell, now: now, calendar: calendar)

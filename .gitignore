@@ -20,3 +20,7 @@ docs/
 # AWTRIX NG simulator cache and runtime data
 .awtrix/
 
+
+# Windows build outputs
+Windows/**/bin/
+Windows/**/obj/

@@ -1,19 +1,17 @@
 import AppKit
 import SwiftUI
 
-/// Loads the replaceable Smoke icon from the app bundle or the project Resources folder.
+/// Load artwork once instead of decoding a full-size PNG on every display tick.
+@MainActor
 enum SmokeIcon {
-    static var menuBar: NSImage {
-        image(named: "menubar-36") ?? image(named: "smoke-icon") ?? fallback
-    }
+    static let menuBar: NSImage = {
+        let icon = image(named: "menubar-36") ?? image(named: "smoke-icon") ?? fallback
+        icon.size = NSSize(width: 18, height: 18)
+        return icon
+    }()
 
-    static var app: NSImage {
-        image(named: "smoke-icon") ?? image(named: "icon-256") ?? fallback
-    }
-
-    static var swiftUIApp: Image {
-        Image(nsImage: app)
-    }
+    static let app = image(named: "smoke-icon") ?? image(named: "icon-256") ?? fallback
+    static let swiftUIApp = Image(nsImage: image(named: "icon-128") ?? app)
 
     private static var fallback: NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18))
@@ -62,6 +60,7 @@ struct SmokeIconView: View {
 
     var body: some View {
         SmokeIcon.swiftUIApp
+            .renderingMode(.original)
             .resizable()
             .interpolation(.high)
             .scaledToFit()

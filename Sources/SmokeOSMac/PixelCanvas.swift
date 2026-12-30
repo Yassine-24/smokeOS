@@ -23,17 +23,11 @@ struct PixelCanvas: View {
                         green: Double(pixel.g) / 255,
                         blue: Double(pixel.b) / 255
                     )
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.2), with: .color(pixel.isLit ? color : Color.black.opacity(0.85)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.2), with: .color(pixel.isLit ? color : Color(white: 0.095)))
                 }
             }
         }
         .frame(width: CGFloat(PixelFrame.width) * scale, height: CGFloat(PixelFrame.height) * scale)
-        .background(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.15), lineWidth: 1)
-        )
         .accessibilityLabel("TC002 52 by 16 pixel simulator")
     }
 }

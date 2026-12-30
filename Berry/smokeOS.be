@@ -1,29 +1,63 @@
 # @name    smokeOS
 # @desc    Smoke assistant for the 52x16 clock. The Mac app keeps speech and Slack.
-# @version 1.1
+# @version 1.2
 # @author  smokeOS
 # @needs   voice
 # @display 52x16
 # @config  speak bool "Speak dial replies" default=false
+# @config  motion bool "Animate Smoke" default=true
+# @config  chirp bool "Chirp on new updates" default=true
 # @secret  clock label="smokeOS clock key" hosts=127.0.0.1
 
 import json
 
 class SmokeOS
-  var mode, reply, notice, unread, lines, reply_from
-  var fetching, jump_from, last_unread, base, headers, shown_seq
+  var mode, notice, unread, lines, reply_from
+  var fetching, jump_from, base, headers, shown_seq
   var mic, turn, deadline, visible, pending, alphabet, failures
+  var cloud, palette, motion, chirp, digits, word_new, page_ms
 
   def init()
+    self.page_ms = 1500
+    # 18x14 sprite from Resources/SmokeIcon. Keep the contour and palette off the frame loop.
+    self.palette = {"F":0xD95E46, "O":0xFF9171, "B":0xF98463,
+                    "W":0xEEF1FF, "H":0xFFFFFF, "S":0xBBC7E7}
+    self.cloud = [
+      "......BBBBBB......",
+      "....BBWWWW..BB....",
+      "...B.WWWWW.WW.B...",
+      "..B..WWWWWWWWW.B..",
+      ".B.WWWWWWWWWWW..B.",
+      ".BBWHWWWWWWWWWWBB.",
+      "FOOWWWWWWWWWWWWOOF",
+      "FOOWWWWWWWWWWWWOOF",
+      "FOOWWWWWWWWWWWWOOF",
+      "FOOSWWWWWWWWWWWOOF",
+      ".FFSWWWWWWWWWSSFF.",
+      "...SWWWWWWWWWS....",
+      "....SSS.WWWSS.....",
+      "........SSSS......"
+    ]
+    # 5x7 digits and the word NEW. Each row is a bit mask, high bit on the left.
+    self.digits = [
+      [4, 12, 4, 4, 4, 4, 14],
+      [14, 17, 1, 6, 8, 16, 31],
+      [14, 17, 1, 6, 1, 17, 14],
+      [17, 17, 17, 31, 1, 1, 1],
+      [31, 16, 30, 1, 1, 17, 14],
+      [14, 16, 16, 30, 17, 17, 14],
+      [31, 1, 2, 4, 8, 8, 8],
+      [14, 17, 17, 14, 17, 17, 14],
+      [14, 17, 17, 15, 1, 1, 14]
+    ]
+    self.word_new = [0x117d1, 0x19411, 0x15411, 0x15795, 0x13415, 0x11415, 0x117ca]
     self.mode = "idle"
-    self.reply = ""
     self.notice = ""
-    self.unread = 0
     self.lines = [""]
     self.reply_from = 0
     self.fetching = false
     self.jump_from = 0
-    self.last_unread = 0
+    self.unread = -1
     self.shown_seq = -1
     self.visible = false
     self.pending = ""
@@ -50,6 +84,8 @@ class SmokeOS
   end
 
   def setup()
+    self.motion = store.get("motion", true)
+    self.chirp = store.get("chirp", true)
     self.poll()
   end
 
@@ -122,8 +158,15 @@ class SmokeOS
       end
     end
     if self.pending != "" && self.mode == "idle" && self.deadline == 0
-      notify({"text": self.clean(self.pending), "hold": false, "wakeup": true})
-      self.pending = ""
+      if self.visible && self.motion && self.jump_from == 0 self.jump_from = now_ms() end
+      if self.jump_from == 0 || !self.visible || now_ms() - self.jump_from >= 1300
+        var banner = {"text": self.pending, "wakeup": true}
+        # The alert uses the clock's Alerts volume and plays once, never from draw().
+        if self.chirp && sound.can("rtttl")
+          banner["sound"] = {"rtttl":"smoke:d=16,o=5,b=200:b,e6"}
+        end
+        if notify(banner) self.pending = "" end
+      end
     end
     self.poll()
   end
@@ -156,12 +199,16 @@ class SmokeOS
     var count = data.find("unread", 0)
     var notice = data.find("notice", "")
     if type(count) != "int" || type(notice) != "string" return end
-    if count > self.last_unread || (count > 0 && notice != self.notice)
-      self.jump_from = now_ms()
-      self.pending = notice
+    if count < 0 return end
+    # Establish a baseline on reload. Never chirp just for old unread messages.
+    if count == 0 || count < self.unread
+      self.pending = ""
+      self.jump_from = 0
+    elif self.unread >= 0 && (count > self.unread || notice != self.notice)
+      self.pending = self.clean(notice)
+      if self.pending == "" self.pending = self.unread_label(count) end
+      self.jump_from = self.visible && self.motion && self.mode == "idle" ? now_ms() : 0
     end
-    if count == 0 self.pending = "" end
-    self.last_unread = count
     self.unread = count
     self.notice = notice
     var mode = data.find("state")
@@ -192,7 +239,6 @@ class SmokeOS
   end
 
   def show_reply(words, next_mode)
-    self.reply = words
     self.mode = next_mode
     self.lines = self.wrap(self.clean(words))
     if self.visible rotation.pause() end
@@ -204,21 +250,7 @@ class SmokeOS
     var elapsed = now_ms() - self.reply_from
     var pages = (size(self.lines) + 1) / 2
     if pages <= 1 return elapsed >= 3400 end
-    return elapsed >= 1200 + (pages - 1) * 960 + 1440
-  end
-
-  def visible_lines()
-    var elapsed = now_ms() - self.reply_from
-    var pages = (size(self.lines) + 1) / 2
-    var page = 0
-    if pages > 1 && elapsed >= 1200
-      page = (elapsed - 1200) / 960
-      if page > pages - 1 page = pages - 1 end
-    end
-    var start = page * 2
-    var first = start < size(self.lines) ? self.lines[start] : ""
-    var second = start + 1 < size(self.lines) ? self.lines[start + 1] : ""
-    return [first, second]
+    return elapsed >= pages * self.page_ms
   end
 
   def draw()
@@ -227,41 +259,88 @@ class SmokeOS
       self.draw_reply()
       return
     end
-    if self.unread > 0 && self.mode == "idle"
-      self.draw_unread()
-      return
+    var t = self.motion ? now_ms() : 0
+    var y = 1
+    if self.motion && self.mode == "idle"
+      var bob = (t / 1000) % 4
+      if bob == 1 y = 0 elif bob == 3 y = 2 end
     end
-    self.draw_face(19, self.face_y(), self.mode)
+    var blink = self.motion && t % 4100 >= 3950
     if self.mode == "listening"
+      self.face(17, 0, 0, false)
       var level = self.mic == nil ? 0 : self.mic.level()
-      var bar = 2 + level / 12
-      rect_fill(26 - bar, 15, bar * 2, 1, 0x00AAFF)
+      var bar = min(26, 2 + level / 12)
+      rect_fill(26 - bar, 15, bar * 2, 1, 0x48D6FF)
+    elif self.mode == "thinking"
+      self.face(17, 1, 1, blink)
+      for i: 0 .. 2
+        var active = !self.motion || i == (t / 240) % 3
+        rect_fill(38 + 4 * i, active ? 5 : 6, 2, 2, active ? 0xFF9171 : 0x743E38)
+      end
+    elif self.unread > 0
+      self.draw_unread(t, y, blink)
+    else
+      self.idle(t % 32000, y, blink)
     end
   end
 
   def draw_reply()
-    var pair = self.visible_lines()
-    var tint = self.mode == "error" ? 0xFF4040 : 0xFFFFFF
-    if pair[1] == ""
-      self.draw_centered(pair[0], 10, tint)
+    var pages = (size(self.lines) + 1) / 2
+    var i = 2 * min(pages - 1, (now_ms() - self.reply_from) / self.page_ms)
+    var tint = self.mode == "error" ? 0xFF6359 : 0xFFFFFF
+    if i + 1 >= size(self.lines)
+      self.draw_centered(self.lines[i], 10, tint)
     else
-      self.draw_centered(pair[0], 6, tint)
-      self.draw_centered(pair[1], 14, tint)
+      self.draw_centered(self.lines[i], 6, tint)
+      self.draw_centered(self.lines[i+1], 14, tint)
     end
   end
 
-  def draw_unread()
-    self.draw_face(1, self.face_y(), "idle")
-    var label = self.unread_label()
-    var x = 18 + (33 - text_ink_width(label)) / 2
-    text(x, 10, label, 0xFFB020)
+  def draw_unread(t, y, blink)
+    var age = t - self.jump_from
+    if self.motion && self.jump_from > 0 && age >= 0 && age < 1300
+      # Two quick hops while the envelope flies in and pops open.
+      y = (age % 500) < 200 ? 0 : 2
+      self.face(0, y, 1, false)
+      var x = max(29, 42 - age / 32)
+      var top = age < 620 ? 5 : 7
+      rect_fill(x, top, 10, 6, 0xFFAD59)
+      if age >= 620
+        line(x, top, x + 4, top - 4, 0xFFAD59)
+        line(x + 5, top - 4, x + 9, top, 0xFFAD59)
+        rect_fill(x + 1, top - 2, 8, 4, 0xEEF1FF)
+        line(x + 2, top - 1, x + 6, top - 1, 0x687AAB)
+        self.spark(44, 5, 0xFFF19F)
+      else
+        line(x - 4, 6, x - 2, 6, 0xF98463)
+        pixel(x - 2, 9, 0xF98463)
+      end
+      line(x + 1, top + 1, x + 4, top + 3, 0x96452B)
+      line(x + 5, top + 3, x + 8, top + 1, 0x96452B)
+      return
+    end
+    self.face(0, y, 0, blink)
+    var x = self.unread > 9 ? 20 : 23
+    self.letters(x, 5, self.digits[min(9, self.unread) - 1], 0xFFF3C8)
+    if self.unread > 9
+      line(x + 6, 7, x + 10, 7, 0xFFF3C8)
+      line(x + 8, 5, x + 8, 9, 0xFFF3C8)
+      x += 6
+    end
+    self.letters(x + 8, 17, self.word_new, 0xFFB54F)
   end
 
-  def unread_label()
-    if self.unread <= 0 return "" end
-    if self.unread == 1 return "1 NEW" end
-    if self.unread > 9 return "9+ NEW" end
-    return str(self.unread) + " NEW"
+  def letters(x, w, rows, tint)
+    for y: 0 .. 6
+      var mask = rows[y]
+      for i: 0 .. w-1
+        if (mask & (1 << i)) != 0 pixel(x + w - 1 - i, 4 + y, tint) end
+      end
+    end
+  end
+
+  def unread_label(count)
+    return count > 9 ? "9+ NEW" : str(count) + " NEW"
   end
 
   def draw_centered(words, baseline, tint)
@@ -271,83 +350,72 @@ class SmokeOS
     text(x, baseline, words, tint)
   end
 
-  def face_y()
-    var t = now_ms()
-    if self.jump_from > 0
-      var step = (t - self.jump_from) / 120
-      if step >= 0 && step <= 10
-        if step <= 2 return 1 end
-        if step <= 5 return 0 end
-        if step <= 7 return 1 end
-        return 2
-      end
+  def idle(t, y, blink)
+    var look = 0
+    if t >= 4000 && t < 7000
+      # A little headphone bounce and two notes.
+      var beat = (t - 4000) % 1500
+      y = beat % 500 < 200 ? 0 : 2
+      var x = 38 + beat / 340
+      var top = 8 - beat / 210
+      line(x + 2, top, x + 2, top + 4, 0xFF9171)
+      rect_fill(x, top + 4, 3, 2, 0xFF9171)
+      line(x + 3, top, x + 4, top + 1, 0xFF9171)
+      look = 1
+    elif t >= 12000 && t < 15000
+      # Glance back at a drifting trail of vapor.
+      var drift = (t - 12000) / 300
+      var x = 13 - drift
+      var top = 10 - drift / 2
+      rect_fill(x, top, 3, 2, 0xBBC7E7)
+      pixel(x + 1, top - 1, 0xEEF1FF)
+      pixel(x - 2, top + 2, 0x7885A8)
+      if drift > 4 pixel(x + 5, top + 3, 0xBBC7E7) end
+      look = -1
+    elif t >= 20000 && t < 23000
+      var step = (t - 20000) / 375
+      self.spark(38 + step, 6, 0xFFF19F)
+      if step % 2 == 0 pixel(41 + step, 9, 0xFF9171) end
+      look = 1
+    elif t >= 27000 && t < 30000
+      blink = true
+      y = 2
+      var top = 7 - ((t - 27000) / 300) % 5
+      line(9, top, 12, top, 0x92BCFF)
+      line(12, top, 9, top + 3, 0x92BCFF)
+      line(9, top + 3, 12, top + 3, 0x92BCFF)
     end
-    if self.mode == "idle" || self.mode == "listening"
-      var phase = (t / 1200) % 4
-      if phase == 1 return 1 end
-      if phase == 3 return 3 end
-    end
-    return 2
+    self.face(17, y, look, blink)
   end
 
-  def draw_face(ox, oy, expression)
-    var rows = [
-      "....BBBBBB....",
-      "...B......B...",
-      "..B.WWWWWW.B..",
-      ".OO.WWWWWW.OO.",
-      "OO.WWWWWWWW.OO",
-      "OO.WWWWWWWW.OO",
-      "OO.WWWWWWWW.OO",
-      "OO.WWWWWWWW.OO",
-      ".O.WWWWWWWW.O.",
-      "..WWWWWWWWWW..",
-      "...WWWWWWWW...",
-      "....WWWWWW...."
-    ]
-    for y: 0 .. 11
-      var row = rows[y]
-      for x: 0 .. 13
-        var mark = row[x]
-        if mark == "W" pixel(ox + x, oy + y, 0xF2F4FA)
-        elif mark == "O" pixel(ox + x, oy + y, 0xE87A62)
-        elif mark == "B" pixel(ox + x, oy + y, 0xE8846C)
-        end
+  def spark(x, y, color)
+    line(x - 1, y, x + 1, y, color)
+    line(x, y - 2, x, y + 2, color)
+  end
+
+  def face(ox, oy, look, blink)
+    for y: 0 .. 13
+      var row = self.cloud[y]
+      for x: 0 .. 17
+        var c = row[x]
+        if c != "." pixel(ox + x, oy + y, self.palette[c]) end
       end
     end
-    var tick = now_ms() / 120
-    var blink = expression != "error" && (tick % 32 == 0 || tick % 32 == 1)
-    var look = 0
-    if expression == "thinking" look = ((tick / 8) % 3) - 1 end
-    if expression == "error"
-      pixel(ox + 4, oy + 5, 0x121012) pixel(ox + 5, oy + 6, 0x121012) pixel(ox + 4, oy + 7, 0x121012)
-      pixel(ox + 8, oy + 5, 0x121012) pixel(ox + 9, oy + 6, 0x121012) pixel(ox + 8, oy + 7, 0x121012)
-    elif blink
-      pixel(ox + 4 + look, oy + 6, 0x121012) pixel(ox + 5 + look, oy + 6, 0x121012)
-      pixel(ox + 8 + look, oy + 6, 0x121012) pixel(ox + 9 + look, oy + 6, 0x121012)
-    else
-      for y: 5 .. 7
-        pixel(ox + 4 + look, oy + y, 0x121012) pixel(ox + 5 + look, oy + y, 0x121012)
-        pixel(ox + 8 + look, oy + y, 0x121012) pixel(ox + 9 + look, oy + y, 0x121012)
-      end
-      pixel(ox + 5 + look, oy + 5, 0xFFFFFF)
-      pixel(ox + 9 + look, oy + 5, 0xFFFFFF)
+    self.eye(ox + 5 + look, oy + 5, blink)
+    self.eye(ox + 10 + look, oy + 5, blink)
+  end
+
+  def eye(x, y, blink)
+    if blink
+      line(x, y + 2, x + 2, y + 2, 0x12121B)
+      return
     end
-    if expression == "idle" || expression == "listening" || self.unread > 0
-      var note_x = ox + 15
-      var note_y = oy + 2 + ((tick % 16) < 8 ? 0 : 1)
-      if note_x < 51
-        pixel(note_x, note_y, 0xE87A62)
-        pixel(note_x, note_y + 1, 0xE8846C)
-      end
-    end
-    if expression == "idle" && self.unread == 0
-      var puff_x = ox - 2
-      var puff_y = oy + 8 - ((tick % 16) / 4)
-      if puff_x >= 0 && puff_y >= 0 && puff_y < 16
-        pixel(puff_x, puff_y, 0xCED4E0)
-      end
-    end
+    rect_fill(x, y, 3, 4, 0x12121B)
+    pixel(x, y, 0x565568)
+    pixel(x + 2, y, 0x565568)
+    pixel(x, y + 3, 0x565568)
+    pixel(x + 2, y + 3, 0x565568)
+    pixel(x + 1, y + 1, 0xFFFFFF)
   end
 
   def wrap(words)

@@ -22,12 +22,15 @@ public struct PixelRGB: Equatable, Hashable, Sendable {
     public static let face = PixelRGB(255, 214, 96)
     public static let eye = PixelRGB(20, 16, 8)
     public static let mouth = PixelRGB(180, 64, 48)
-    public static let cloud = PixelRGB(242, 244, 250)
-    public static let cloudShade = PixelRGB(206, 212, 224)
-    public static let headphone = PixelRGB(232, 122, 98)
-    public static let headphoneBand = PixelRGB(232, 132, 108)
-    public static let eyeHighlight = PixelRGB(255, 255, 255)
-    public static let smokeEye = PixelRGB(18, 16, 18)
+    // The Berry script and the preview share the same six sprite colors.
+    public static let cloud = PixelRGB(238, 241, 255)
+    public static let cloudShade = PixelRGB(187, 199, 231)
+    public static let headphone = PixelRGB(255, 145, 113)
+    public static let headphoneBand = PixelRGB(249, 132, 99)
+    public static let headphoneShade = PixelRGB(217, 94, 70)
+    public static let eyeHighlight = PixelRGB.white
+    public static let smokeEye = PixelRGB(18, 18, 27)
+    public static let eyeCorner = PixelRGB(86, 85, 104)
 
     public var isLit: Bool { r > 0 || g > 0 || b > 0 }
 }
@@ -59,6 +62,12 @@ public struct PixelFrame: Equatable, Sendable {
 
     public mutating func set(_ x: Int, _ y: Int, _ color: PixelRGB) {
         self[x, y] = color
+    }
+
+    mutating func fillRect(_ x: Int, _ y: Int, _ width: Int, _ height: Int, _ color: PixelRGB) {
+        for dy in 0..<height {
+            for dx in 0..<width { self[x + dx, y + dy] = color }
+        }
     }
 
     public func litCount() -> Int {

@@ -11,7 +11,7 @@ struct SmokeOSApp: App {
         Window("smokeOS", id: "ask") {
             AskView(model: model)
         }
-        .defaultSize(width: 460, height: 680)
+        .defaultSize(width: 486, height: 552)
         .windowResizability(.contentMinSize)
 
         MenuBarExtra {
@@ -24,6 +24,9 @@ struct SmokeOSApp: App {
         Window("TC002 Simulator", id: "simulator") {
             SimulatorView(model: model)
         }
+        .defaultSize(width: 680, height: 610)
+        .windowResizability(.contentMinSize)
+
         Settings {
             SettingsView(model: model)
         }

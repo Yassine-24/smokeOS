@@ -20,7 +20,7 @@ def fit_square(img: Image.Image, size: int, fill_ratio: float = 0.90) -> Image.I
     scale = min(target / img.width, target / img.height)
     nw, nh = max(1, int(round(img.width * scale))), max(1, int(round(img.height * scale)))
     resized = img.resize((nw, nh), Image.Resampling.LANCZOS)
-    canvas.paste(resized, ((size - nw) // 2, (size - nh) // 2), resized)
+    canvas.paste(resized, ((size - nw) // 2, (size - nh) // 2))
     return canvas
 
 
@@ -69,6 +69,8 @@ def main() -> None:
         (44, "menubar-44.png"),
     ]:
         fit_square(master, size, 0.94 if size <= 44 else 0.90).save(ICON_DIR / name)
+    master.save(ROOT / "Windows" / "smokeOS.ico", format="ICO",
+                sizes=[(n, n) for n in (16, 20, 24, 32, 40, 48, 64, 128, 256)])
     write_icns(master, ICON_DIR / "AppIcon.icns")
     print(f"Refreshed icons in {ICON_DIR}")
 

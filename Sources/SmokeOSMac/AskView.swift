@@ -5,236 +5,301 @@ import SmokeOSCore
 struct AskView: View {
     @ObservedObject var model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var questionFocused: Bool
+    @State private var copied = false
 
-    private let coral = Color(red: 0.91, green: 0.48, blue: 0.38)
+    private var demo: Bool { model.modeText != "live" }
+    private var canSend: Bool {
+        !model.isBusy && model.voiceSource == nil && !model.isListening &&
+            !model.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             header
-            liveDisplay
-            notificationBar
+            display
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    answerArea
+                    if !model.notificationStatus.isEmpty {
+                        Text(model.notificationStatus)
+                            .font(.callout)
+                            .foregroundStyle(SmokeStyle.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
+            }
+            .id(model.answer)
+            .scrollBounceBehavior(.basedOnSize)
             questionBox
-            answerArea
-            Spacer(minLength: 0)
-            footer
         }
-        .padding(24)
-        .frame(minWidth: 440, minHeight: 600)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .tint(coral)
+        .frame(maxWidth: 650)
+        .padding(20)
+        .frame(minWidth: 460, maxWidth: .infinity, minHeight: 516, maxHeight: .infinity)
+        .background(SmokeStyle.background)
+        .tint(SmokeStyle.accent)
         .onAppear { questionFocused = true }
         .onExitCommand {
-            if model.isListening {
-                model.cancelRecording()
-            }
+            if model.voiceSource != nil { model.cancelRecording() }
         }
+        .sheet(isPresented: $model.showingNotifications) { inbox }
     }
 
     private var header: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             SmokeIconView(size: 48)
-                .offset(y: model.notificationJump ? -6 : 0)
-                .animation(.spring(response: 0.28, dampingFraction: 0.45), value: model.notificationJump)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Smoke")
-                    .font(.title2.weight(.semibold))
-                HStack(spacing: 8) {
-                    Text(model.modeText == "live" ? "Live" : "Demo")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(coral.opacity(0.16))
-                        .clipShape(Capsule())
-                    if model.unreadCount > 0 {
-                        Text(NotificationCopy.macLabel(count: model.unreadCount))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(coral)
-                    }
+                .offset(y: !reduceMotion && model.notificationJump ? -6 : 0)
+                .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.5), value: model.notificationJump)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("smokeOS")
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(demo || model.slackConnectionStatus != .connected ? SmokeStyle.accent : SmokeStyle.live)
+                        .frame(width: 7, height: 7)
+                    Text(demo ? "Offline demo" : model.slackConnectionStatus == .connected
+                         ? "Live · #smokeos-test" : "Check Slack connection")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(SmokeStyle.secondary)
                 }
             }
             Spacer()
-            Button("Simulator") {
-                openWindow(id: "simulator")
-                NSApp.activate(ignoringOtherApps: true)
+            Button {
+                if model.unreadCount > 0 {
+                    Task { await model.openNotifications() }
+                } else {
+                    model.showingNotifications = true
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: model.unreadCount > 0 ? "bell.fill" : "bell")
+                    if model.unreadCount > 0 { Text("\(model.unreadCount) new").monospacedDigit() }
+                }
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(SmokeButton(prominent: model.unreadCount > 0))
+            .accessibilityLabel("Notifications, \(model.unreadCount) unread")
+            .help("Open notifications and mark them read")
+            SettingsLink {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(SmokeButton())
+            .accessibilityLabel("Settings")
+            .help("Open smokeOS settings")
         }
     }
 
-    private var liveDisplay: some View {
-        PixelCanvas(frame: model.frame, scale: 7)
-            .frame(maxWidth: .infinity)
-            .padding(10)
-            .background(Color.black)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(coral.opacity(0.28), lineWidth: 1)
-            )
-            .accessibilityLabel("Live 52 by 16 clock display")
-    }
-
-    @ViewBuilder
-    private var notificationBar: some View {
-        if model.unreadCount > 0 || model.showingNotifications {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Button {
-                        Task { await model.openNotifications() }
-                    } label: {
-                        Text(model.unreadCount > 0 ? NotificationCopy.macLabel(count: model.unreadCount) : "Updates")
-                            .font(.callout.weight(.semibold))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button("Clear") {
-                        Task { await model.clearNotifications() }
-                    }
-                    .buttonStyle(.borderless)
+    private var display: some View {
+        VStack(spacing: 8) {
+            SmokeDisplay(frame: model.assistantFrame, scale: 7.5)
+                .accessibilityValue(model.statusText)
+            HStack {
+                Text("52 × 16")
+                    .monospacedDigit()
+                Text("·")
+                Text(model.connected ? model.statusText.capitalized : "Disconnected")
+                Spacer()
+                Button {
+                    openWindow(id: "simulator")
+                    NSApp.activate(ignoringOtherApps: true)
+                } label: {
+                    Label("Simulator", systemImage: "macwindow.badge.plus")
                 }
-
-                if model.showingNotifications {
-                    ForEach(model.notifications.reversed()) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            if item.localTest {
-                                Text("Local test")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(item.text)
-                                .font(.callout)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                }
+                .buttonStyle(.borderless)
+                .help("Open the TC002 simulator and dial controls")
             }
-            .padding(12)
-            .background(coral.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-
-        if model.modeText != "live" {
-            Button("Simulate notification") {
-                Task { await model.simulateDemoNotification() }
-            }
-            .buttonStyle(.borderless)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        }
-
-        if !model.notificationStatus.isEmpty {
-            Text(model.notificationStatus)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(SmokeStyle.secondary)
+            .padding(.horizontal, 3)
         }
     }
 
     private var questionBox: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("Ask Smoke or say open Safari", text: $model.question, axis: .vertical)
+            TextField("", text: $model.question, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.title3)
                 .lineLimit(2...4)
+                .overlay(alignment: .topLeading) {
+                    if model.question.isEmpty {
+                        Text("Ask Smoke…")
+                            .font(.title3)
+                            .foregroundStyle(SmokeStyle.secondary)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .focused($questionFocused)
-                .onSubmit {
-                    Task { await model.askTyped() }
-                }
-                .padding(14)
-                .background(Color(nsColor: .textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                )
-
-            HStack(spacing: 12) {
+                .onSubmit(send)
+                .accessibilityLabel("Question for Smoke")
+            HStack(spacing: 10) {
                 Button {
-                    Task { await model.toggleMacDictation() }
+                    Task {
+                        await model.toggleMacDictation()
+                        if !model.isListening { questionFocused = true }
+                    }
                 } label: {
-                    Label(model.isMacDictating ? "Stop" : "Dictate", systemImage: model.isMacDictating ? "stop.fill" : "mic.fill")
-                        .font(.body.weight(.semibold))
-                        .padding(.horizontal, 6)
+                    if model.changingCapture && model.voiceSource != nil {
+                        Text(model.isListening ? "Transcribing…" : "Opening mic…")
+                    } else {
+                        Label(model.isMacDictating ? "Stop" : "Dictate",
+                              systemImage: model.isMacDictating ? "stop.fill" : "mic")
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(model.isBusy || model.isDialHolding)
-                .help(model.isMacDictating ? "Click to stop dictation" : "Click to start dictation")
-
-                if model.isMacDictating {
+                .buttonStyle(SmokeButton())
+                .disabled(model.isBusy || model.isDialHolding || model.changingCapture)
+                .help(model.isMacDictating ? "Stop and review the transcript" : "Click to dictate, then click again to review")
+                if model.voiceSource != nil && !model.changingCapture {
                     Text(model.recordingElapsedLabel)
-                        .font(.title3.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(coral)
+                        .monospacedDigit()
+                        .foregroundStyle(SmokeStyle.accent)
                         .accessibilityLabel("Recording time \(model.recordingElapsedLabel)")
                 }
-
-                Spacer()
-
-                Button("Send") {
-                    Task { await model.askTyped() }
+                if model.voiceSource != nil {
+                    Button("Cancel") { model.cancelRecording() }
+                        .buttonStyle(.borderless)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                Spacer()
+                Button(action: send) {
+                    HStack(spacing: 8) {
+                        Text("Send")
+                        Image(systemName: "arrow.up").fontWeight(.bold)
+                    }
+                }
+                .buttonStyle(SmokeButton(prominent: true))
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.isBusy || model.isListening || model.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!canSend)
             }
         }
+        .padding(14)
+        .background(SmokeStyle.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(questionFocused ? SmokeStyle.accent : SmokeStyle.line, lineWidth: questionFocused ? 1.5 : 1))
+    }
+
+    private func send() {
+        guard canSend else { return }
+        Task { await model.askTyped() }
     }
 
     @ViewBuilder
     private var answerArea: some View {
         if model.isBusy {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(model.statusText.capitalized).foregroundStyle(SmokeStyle.secondary)
+            }
+        } else if model.answer.isEmpty && model.errorText.isEmpty && !model.canCheckAgain {
+            Text("Try on this Mac")
+                .font(.headline)
             HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(model.statusText)
-                    .foregroundStyle(.secondary)
+                suggestion("timer 25", icon: "timer")
+                suggestion("open Safari", icon: "safari")
+                if demo {
+                    Button {
+                        Task { await model.simulateDemoNotification() }
+                    } label: {
+                        Label("Test notification", systemImage: "bell.badge")
+                    }
+                    .buttonStyle(SmokeButton())
+                    .help("Simulate a notification without contacting Slack")
+                }
             }
         }
 
         if !model.answer.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Smoke")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(coral)
-                Text(model.answer)
-                    .font(.title3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Text("Smoke").font(.headline)
                 if !model.latencyText.isEmpty {
                     Text(model.latencyText)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(SmokeStyle.secondary)
+                }
+                Spacer()
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(model.answer, forType: .string)
+                    copied = true
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .task(id: copied) {
+                    if copied {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
                 }
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(model.answer)
+                .font(.title3)
+                .lineSpacing(3)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
-
-        if model.canCheckAgain {
-            Button("Check again") {
-                Task { await model.checkAgain() }
-            }
-            .disabled(model.isBusy)
-        }
-
         if !model.errorText.isEmpty {
             Text(model.errorText)
                 .foregroundStyle(.red)
                 .textSelection(.enabled)
         }
+        if model.canCheckAgain {
+            Button("Check again") { Task { await model.checkAgain() } }
+                .buttonStyle(SmokeButton())
+                .disabled(model.isBusy || model.isListening)
+        }
     }
 
-    private var footer: some View {
-        HStack {
-            Text("Local commands such as timer 25 and open Safari stay on this Mac.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-            Spacer()
+    private func suggestion(_ command: String, icon: String) -> some View {
+        Button {
+            model.question = command
+            questionFocused = true
+        } label: {
+            Label(command, systemImage: icon)
         }
+        .buttonStyle(SmokeButton())
+        .disabled(model.isListening || model.isBusy)
+        .help("Fill in this local command for review")
+    }
+
+    private var inbox: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Notifications")
+                    .font(.title2.bold())
+                Spacer()
+                if !model.notifications.isEmpty {
+                    Button("Clear all") { Task { await model.clearNotifications() } }
+                        .buttonStyle(.borderless)
+                }
+                Button("Done") { model.showingNotifications = false }
+                    .keyboardShortcut(.cancelAction)
+            }
+            if model.notifications.isEmpty {
+                ContentUnavailableView("No updates yet", systemImage: "bell")
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(model.notifications.reversed()) { item in
+                            Divider()
+                            HStack {
+                                Text(item.localTest ? "Local test" : "Smoke").fontWeight(.semibold)
+                                if !item.read { Text("New").foregroundStyle(SmokeStyle.accent) }
+                                Spacer()
+                                Text(item.receivedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.callout)
+                                    .foregroundStyle(SmokeStyle.secondary)
+                            }
+                            Text(item.text)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 420, height: 320)
+        .background(SmokeStyle.background)
     }
 }

@@ -1,5 +1,7 @@
 # smokeOS setup
 
+For the PC, follow the [Windows 11 preview guide](Windows/README.md).
+
 ## On this Mac today
 
 The Mac menu-bar app handles speech, Slack, matching replies, automatic Keychain renewal and notifications. Keep it running and the Mac awake. Smoke’s Slack automation must still be enabled. The preview, Docker and a coding assistant are unnecessary once the TC002 is paired.
@@ -150,7 +152,7 @@ The helper uploads the same Berry file directly. It substitutes the Mac address 
 1. Navigate with left/right to smokeOS. Look for Smoke floating and blinking. Turn and press the knob to check the normal AWTRIX controls. Select should still dismiss banners.
 2. From another app, hold the dial about half a second. Speak “Name one planet” when the blue listening bar appears. Stop speaking. The [assistant trigger](https://blueforcer.github.io/awtrix-ng/tc002/guides/voice-scripts/) starts recording. A one-second pause ends it, with a 20-second maximum. The default hold does not pass a release event to the assistant.
 3. Watch the meter move, check the transcript on the Mac, then look for **Neptune** and listen for the clock voice. A silent trial should show **NO SPEECH**. Only knob-triggered answers are spoken on the clock. The Mac’s **Speak answers** toggle is independent.
-4. In the Mac app, simulate a notification with the clock showing a different app. Check the banner, the jumping unread count on smokeOS and clearing on the Mac. To test long pages with smokeOS visible, run `./dist/smoke display "One two three four five six seven eight nine ten eleven twelve thirteen fourteen."` from the project. Check two lines, 0.96 s steps and return to the face. Very long replies end with **SEE MAC**.
+4. In the Mac app, simulate a notification with the clock showing a different app. Check the banner, the jumping unread count on smokeOS and clearing on the Mac. To test long pages with smokeOS visible, run `./dist/smoke display "One two three four five six seven eight nine ten eleven twelve thirteen fourteen."` from the project. Check two lines, 1.5 s steps and return to the face. Very long replies end with **SEE MAC**.
 5. If you see **CHECK MAC**, check both IPs, the web login, pairing, firewall and Wi-Fi isolation. **CHECK KEY** means pair again. **MAC BUSY** means a question is in progress or the same audio was already submitted. Check Speech Recognition permission for **VOICE ERROR**. After a connection failure inspect the Mac before repeating a question. No automatic resend.
 6. Once satisfied, enable Live Slack and deliberately ask one question. Only the transcript goes to Smoke. The recording is a temporary 16 kHz mono PCM WAV, removed after local transcription. The clock cannot launch Mac apps or issue shell commands. Replies and updates are display content only.
 

@@ -7,8 +7,6 @@ struct SettingsView: View {
     @State private var section: SettingsSection? = .general
     @State private var showAdvanced = false
 
-    private let coral = Color(red: 0.91, green: 0.48, blue: 0.38)
-
     var body: some View {
         NavigationSplitView {
             List(SettingsSection.allCases, selection: $section) { item in
@@ -21,7 +19,8 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text((section ?? .general).title)
-                        .font(.title2.weight(.semibold))
+                        .font(.title.weight(.semibold))
+                        .fontDesign(.rounded)
                     sectionContent
                     if !model.errorText.isEmpty {
                         Text(model.errorText)
@@ -33,9 +32,9 @@ struct SettingsView: View {
                 .padding(24)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(SmokeStyle.background)
         }
-        .tint(coral)
+        .tint(SmokeStyle.accent)
         .frame(minWidth: 680, idealWidth: 740, minHeight: 480, idealHeight: 540)
         .onAppear {
             Task { await model.refreshSettingsStatus() }
@@ -87,6 +86,18 @@ struct SettingsView: View {
                 Toggle("Launch at login", isOn: Binding(
                     get: { model.settings.launchAtLogin },
                     set: { model.setLaunchAtLogin($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+            Divider()
+            settingsRow(
+                title: "Notification chirp",
+                subtitle: "Play a short sound on this Mac for new Smoke updates and test notifications."
+            ) {
+                Toggle("Notification chirp", isOn: Binding(
+                    get: { model.notificationChirpEnabled },
+                    set: { model.setNotificationChirp($0) }
                 ))
                 .labelsHidden()
                 .toggleStyle(.switch)
@@ -163,7 +174,7 @@ struct SettingsView: View {
                 .padding(.top, 8)
             }
             .padding(14)
-            .background(Color.primary.opacity(0.04))
+            .background(SmokeStyle.surface)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
@@ -229,7 +240,7 @@ struct SettingsView: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, minHeight: 132)
-                        .background(Color.primary.opacity(0.04))
+                        .background(SmokeStyle.surface)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
@@ -272,7 +283,7 @@ struct SettingsView: View {
         case .connected:
             return .green
         case .signedIn:
-            return coral
+            return SmokeStyle.accent
         case .needsReconnect:
             return .red
         case .temporarilyUnavailable:
@@ -288,8 +299,9 @@ struct SettingsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04))
+        .background(SmokeStyle.surface)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(SmokeStyle.line))
     }
 
     private func settingsRow<Accessory: View>(

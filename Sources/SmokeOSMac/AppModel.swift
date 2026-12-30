@@ -30,11 +30,14 @@ final class AppModel: ObservableObject {
     @Published var presentation: TextPresentation = .scroll
     @Published var recordingElapsed: TimeInterval = 0
     @Published var voiceSource: VoiceInputSource?
+    @Published private(set) var changingCapture = false
     @Published var unreadCount = 0
     @Published var notifications: [SmokeNotification] = []
     @Published var showingNotifications = false
     @Published var notificationJump = false
     @Published var notificationStatus = ""
+    @Published var notificationChirpEnabled = true
+    private let playChirp: @MainActor (Double) -> Void
     @Published var panelOverlay = ""
     @Published var controlGuide = AwtrixShell().guide()
     @Published var awtrixScreenTitle = "CLOCK"
@@ -42,7 +45,7 @@ final class AppModel: ObservableObject {
     let session: BridgeSession
     let simulator = TC002Simulator()
     let playback = SpeechPlayback()
-    let holdToTalk = HoldToTalk()
+    private let holdToTalk: any VoiceRecorder
     let inbox: NotificationEngine
     private let answersURL: URL
     private let transcribeClock: @MainActor (Data) async throws -> TranscriptPreview
@@ -94,15 +97,21 @@ final class AppModel: ObservableObject {
 
     convenience init() {
         LegacyDataMigration.migrateIfNeeded()
-        self.init(settings: AppSettings.load(), inbox: NotificationEngine(), answersURL: SmokeConfig.recentAnswersURL) {
+        self.init(settings: AppSettings.load(), inbox: NotificationEngine(), answersURL: SmokeConfig.recentAnswersURL,
+                  playChirp: NotificationChirp.play) {
             try await ClockTranscriber().transcribe($0)
         }
+        notificationChirpEnabled = UserDefaults.standard.object(forKey: "notificationChirp") as? Bool ?? true
         Task { await bootstrap() }
     }
 
     init(settings loaded: AppSettings, inbox: NotificationEngine, answersURL: URL,
+         playChirp: @escaping @MainActor (Double) -> Void = { _ in },
+         recorder: any VoiceRecorder = HoldToTalk(),
          transcribeClock: @escaping @MainActor (Data) async throws -> TranscriptPreview) {
         self.inbox = inbox
+        self.holdToTalk = recorder
+        self.playChirp = playChirp
         self.answersURL = answersURL
         self.transcribeClock = transcribeClock
         settings = loaded
@@ -344,6 +353,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func setNotificationChirp(_ enabled: Bool) {
+        notificationChirpEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "notificationChirp")
+    }
+
     func openNotifications() async {
         showingNotifications = true
         await inbox.markAllRead()
@@ -361,7 +375,7 @@ final class AppModel: ObservableObject {
     func simulateDemoNotification() async {
         guard modeText != "live" else { return }
         _ = await inbox.simulate(text: "Demo update from Smoke. Nothing was sent to Slack.")
-        await handleIncomingNotifications(count: 1)
+        await handleIncomingNotifications()
     }
 
     func addLocalTestNotification() async {
@@ -370,7 +384,7 @@ final class AppModel: ObservableObject {
             localTest: true
         )
         notificationStatus = "Local test notification added. Nothing was sent to Slack."
-        await handleIncomingNotifications(count: 1)
+        await handleIncomingNotifications()
     }
 
     func importExistingCredential() async {
@@ -522,8 +536,9 @@ final class AppModel: ObservableObject {
         awtrix.brightness = settings.brightness
         let disposition = awtrix.handle(
             gesture,
-            recording: isListening,
-            dialHolding: isDialHolding
+            // A release must still reach the recorder while the permission dialog is open.
+            recording: voiceSource != nil,
+            dialHolding: voiceSource == .dialHold
         )
         syncAwtrixLevels()
         switch disposition {
@@ -730,6 +745,11 @@ final class AppModel: ObservableObject {
             return IPCResponse(ok: true, message: String(decoding: data, as: UTF8.self))
         }
         let response = await session.applyCLI(command)
+        // A read-only CLI query must not put a finished reply back on the display.
+        switch command {
+        case .statusQuery, .help: return response
+        default: break
+        }
         status = await session.status
         displayText = await session.displayText
         faceOverride = await session.faceOverride
@@ -758,11 +778,14 @@ final class AppModel: ObservableObject {
     }
 
     private func startRecording(source: VoiceInputSource) async {
-        guard !isBusy, VoiceInputPolicy.canStart(active: voiceSource, requested: source) else { return }
+        guard !isBusy, !changingCapture, VoiceInputPolicy.canStart(active: voiceSource, requested: source) else { return }
         errorText = ""
         do {
             voiceSource = source
+            changingCapture = true
             try await holdToTalk.start()
+            changingCapture = false
+            guard voiceSource == source else { holdToTalk.cancel(); return }
             panel.show(.listening)
             isListening = true
             speechEngine = holdToTalk.engineName
@@ -774,6 +797,8 @@ final class AppModel: ObservableObject {
             startRecordingClock()
             await render()
         } catch {
+            changingCapture = false
+            guard voiceSource == source else { return }
             holdToTalk.cancel()
             panel.show(.error, "CHECK MIC")
             voiceSource = nil
@@ -786,10 +811,15 @@ final class AppModel: ObservableObject {
 
     private func finishRecording(source: VoiceInputSource, sendImmediately: Bool) async {
         guard VoiceInputPolicy.canStop(active: voiceSource, requested: source) else { return }
+        guard isListening else { cancelRecording(); return }
+        guard !changingCapture else { return }
         recordingClock?.cancel()
         recordingClock = nil
         do {
+            changingCapture = true
             let preview = try await holdToTalk.finish()
+            changingCapture = false
+            guard voiceSource == source else { return }
             panel.show(.idle)
             transcriptPreview = preview.text
             speechEngine = preview.engine
@@ -813,6 +843,8 @@ final class AppModel: ObservableObject {
                 await presentDeferredNotifications()
             }
         } catch {
+            changingCapture = false
+            guard voiceSource == source else { return }
             holdToTalk.cancel()
             panel.show(.error, "CHECK MIC")
             isListening = false
@@ -943,14 +975,9 @@ final class AppModel: ObservableObject {
         do {
             let oldest = await inbox.historyOldest()
             let messages = try await UpdatePoller.fetchMessages(client: liveClient, oldest: oldest)
-            let fresh = await inbox.ingest(messages)
             pollFailures = 0
             notificationStatus = ""
-            if !fresh.isEmpty {
-                await handleIncomingNotifications(count: fresh.count)
-            } else {
-                await refreshNotificationState()
-            }
+            await receiveUpdates(messages)
             return SmokeConfig.updatePollInterval
         } catch {
             pollFailures += 1
@@ -964,29 +991,34 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func handleIncomingNotifications(count: Int) async {
-        await refreshNotificationState()
-        if isListening || isBusy || showingReply {
-            pendingJump = true
+    func receiveUpdates(_ messages: [SlackMessage]) async {
+        let fresh = await inbox.ingest(messages)
+        if fresh.isEmpty {
+            await refreshNotificationState()
         } else {
-            notificationJump = true
-            jumpTicksRemaining = SimulatorRenderer.jumpDurationTicks
-            if !awtrix.smokeOSActive, let latest = notifications.last {
-                awtrix.showNotification(latest.text, recording: false)
-            }
+            await handleIncomingNotifications()
         }
+    }
+
+    private func handleIncomingNotifications() async {
+        pendingJump = true
+        await presentDeferredNotifications()
         await render()
     }
 
+    // Coalesce each batch into one alert. Never play over recording or a spoken answer.
     private func presentDeferredNotifications() async {
         await refreshNotificationState()
-        if pendingJump && !isListening && !isBusy && !showingReply {
-            pendingJump = false
-            notificationJump = true
-            jumpTicksRemaining = SimulatorRenderer.jumpDurationTicks
-            if !awtrix.smokeOSActive, let latest = notifications.last {
-                awtrix.showNotification(latest.text, recording: false)
-            }
+        guard pendingJump, voiceSource == nil, !isListening, !isBusy, !showingReply else { return }
+        pendingJump = false
+        guard let latest = notifications.last(where: { !$0.read }) else { return }
+        notificationJump = true
+        jumpTicksRemaining = SimulatorRenderer.jumpDurationTicks
+        if notificationChirpEnabled && settings.volume > 0 && !playback.isSpeaking {
+            playChirp(settings.volume)
+        }
+        if !awtrix.smokeOSActive {
+            awtrix.showNotification(latest.text, recording: false)
         }
     }
 
@@ -997,6 +1029,9 @@ final class AppModel: ObservableObject {
         panel.update(unread: unreadCount, notice: notifications.last(where: { !$0.read })?.text ?? "")
         if unreadCount == 0 {
             showingNotifications = showingNotifications && !notifications.isEmpty
+            pendingJump = false
+            jumpTicksRemaining = 0
+            notificationJump = false
         }
     }
 
@@ -1034,7 +1069,7 @@ final class AppModel: ObservableObject {
         return await model.applyCLI(command)
     }
 
-    private func animate() async {
+    func animate() async {
         tick += 1
         awtrix.tick()
         if overlayTicks > 0 {
@@ -1045,17 +1080,17 @@ final class AppModel: ObservableObject {
         }
         if showingReply {
             replyTick += 1
-            if SimulatorRenderer.replyPlayback(text: displayText, elapsedTicks: replyTick).finished && !pinReply {
-                showingReply = false
-                if status == .completed || status == .speaking {
-                    status = .idle
-                }
-                await presentDeferredNotifications()
+            if !pinReply && SimulatorRenderer.replyPlayback(text: displayText, elapsedTicks: replyTick).finished {
+                // Clear the panel text while retaining the full answer in the Mac window.
+                returnHome()
             }
         }
         if jumpTicksRemaining > 0 {
             jumpTicksRemaining -= 1
             notificationJump = jumpTicksRemaining > 0
+        }
+        if pendingJump && !showingReply && !isListening && !isBusy && voiceSource == nil {
+            await presentDeferredNotifications()
         }
         if let finished = await session.tick() {
             displayText = finished.message
@@ -1110,7 +1145,8 @@ final class AppModel: ObservableObject {
         try? await simulator.present(next)
     }
 
-    private func renderSmokeOS() async {
+    // The assistant stays visible in Ask while the separate simulator follows AWTRIX's app loop.
+    var assistantFrame: PixelFrame {
         let input = SimulatorInput(
             status: status,
             faceOverride: faceOverride,
@@ -1129,7 +1165,11 @@ final class AppModel: ObservableObject {
             overlayText: panelOverlay,
             pinReply: pinReply
         )
-        let next = SimulatorRenderer.render(input)
+        return SimulatorRenderer.render(input)
+    }
+
+    private func renderSmokeOS() async {
+        let next = assistantFrame
         frame = next
         try? await simulator.present(next)
     }

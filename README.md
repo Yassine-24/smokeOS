@@ -4,6 +4,12 @@ smokeOS connects a 52×16 Ulanzi TC002 to the existing Smoke assistant via the n
 
 The Docker-free preview runs AWTRIX NG v1.3.0’s Berry engine and web UI using an adapted macOS script runner. The official Linux simulator is optional. The separate Swift simulator retains its own controls. No physical TC002 verification yet.
 
+## Windows 11 preview and Smoke’s display
+
+The [Windows tray app](Windows/README.md) starts in demo mode. Extract the entire ZIP, then run `smokeOS.exe`. It includes local English PC dictation, a 52×16 preview, a Bluetooth adapter check and a separate Slack sign-in. The cross-host tests simulate switching computers. Clock pairing, live Windows checks and automatic Bluetooth switching are still pending.
+
+Smoke bobs, follows a puff, watches a sparkle, dozes and bounces to a beat. An envelope opens before **1 NEW**, **2 NEW** or **9+ NEW** appears. The [AWTRIX drawing loop](https://blueforcer.github.io/awtrix-ng/tc002/guides/scripting/) uses elapsed time for animation. Toggle **Animate Smoke** and **Chirp on new updates** in the script configuration. The [sound API](https://blueforcer.github.io/awtrix-ng/tc002/guides/scripting/sound/) must report RTTTL support for the clock chirp. The desktop apps synthesize a short rising sound independently.
+
 ## smokeOS Busy Clock for AWTRIX NG v1.3.0
 
 The [52×16 timer](Berry/BusyClock.be) runs entirely on the clock. It needs no Mac, voice module or Slack connection.
@@ -249,7 +255,7 @@ cd ~/Documents/smokeOS
 swift test --filter ClockHandoffTests
 ```
 
-[ClockHandoff](Sources/SmokeOSCore/ClockHandoff.swift) models one clock and two competing computers in memory. The [tests](Tests/SmokeOSCoreTests/ClockHandoffTests.swift) use mock Slack and a short synthetic WAV with a fixed transcript. The installed Mac app, home Wi-Fi path and Berry scripts are unchanged. BLE, Windows sign-in and persistence across clock restarts still require later work.
+[ClockHandoff](Sources/SmokeOSCore/ClockHandoff.swift) models one clock and two competing computers in memory. The [tests](Tests/SmokeOSCoreTests/ClockHandoffTests.swift) use mock Slack and a short synthetic WAV with a fixed transcript. [Windows tests](Windows/Tests/HandoffTests.cs) replay the shared interruption cases. BLE transport, real Windows sign-in checks and persistence across clock restarts remain open.
 
 [Shared examples](Tests/Fixtures/HandoffCases.json) for both companions use these rules.
 
@@ -291,4 +297,4 @@ docs/                      Original plan and validation notes (kept locally, not
 
 ## AWTRIX NG Berry assistant
 
-See [SETUP.md](SETUP.md) for commands and the firmware checklist. In connected mode the preview reads only the current user's panel snapshot through the existing Unix socket. The real clock uses a separate, opt-in Wi-Fi listener. The panel shows replies once per sequence, two lines per page, at 960 ms intervals. The full answer remains on the Mac.
+See [SETUP.md](SETUP.md) for commands and the firmware checklist. In connected mode the preview reads only the current user's panel snapshot through the existing Unix socket. The real clock uses a separate, opt-in Wi-Fi listener. The panel shows replies once per sequence, two lines per page, at 1.5-second intervals. The full answer remains on the Mac.

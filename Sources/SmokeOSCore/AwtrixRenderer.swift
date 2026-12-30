@@ -128,9 +128,10 @@ public enum AwtrixRenderer: Sendable {
         drawIcon(app, shell: shell, tick: tick, originX: originX + 2, on: &frame)
         let indicator = shell.switcherIndicator(for: app, now: now)
         let nameY = indicator.isEmpty ? 5 : 2
-        drawSpread(app.title, x: originX + 18, width: 32, y: nameY, color: .white, on: &frame)
+        let labelX = app == .smokeOS ? PixelFace.spriteWidth + 3 : 18
+        drawSpread(app.title, x: originX + labelX, width: 50 - labelX, y: nameY, color: .white, on: &frame)
         if !indicator.isEmpty {
-            drawSpread(indicator, x: originX + 18, width: 32, y: 9, color: .amber, on: &frame)
+            drawSpread(indicator, x: originX + labelX, width: 50 - labelX, y: 9, color: .amber, on: &frame)
         }
     }
 
@@ -143,7 +144,7 @@ public enum AwtrixRenderer: Sendable {
     ) {
         switch app {
         case .smokeOS:
-            PixelFace.draw(expression: .neutral, tick: tick, on: &frame, originX: originX, originY: 2, blink: false)
+            PixelFace.draw(expression: .neutral, tick: tick, on: &frame, originX: originX, originY: SimulatorRenderer.restOriginY, blink: false)
         case .clock:
             drawClockIcon(originX: originX + 1, originY: 3, on: &frame)
         case .status:

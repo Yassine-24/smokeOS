@@ -37,9 +37,17 @@ struct TranscriptPreview: Equatable, Sendable {
     var engine: String
 }
 
+@MainActor
+protocol VoiceRecorder: AnyObject {
+    var engineName: String { get }
+    func start() async throws
+    func finish() async throws -> TranscriptPreview
+    func cancel()
+}
+
 /// Mac microphone capture. Prefers whisper.cpp, then Apple on-device Speech. Never uses cloud recognition.
 @MainActor
-final class HoldToTalk: NSObject, SFSpeechRecognizerDelegate {
+final class HoldToTalk: NSObject, SFSpeechRecognizerDelegate, VoiceRecorder {
     private let audioEngine = AVAudioEngine()
     private var appleRequest: SFSpeechAudioBufferRecognitionRequest?
     private var appleTask: SFSpeechRecognitionTask?
@@ -48,18 +56,21 @@ final class HoldToTalk: NSObject, SFSpeechRecognizerDelegate {
     private var speechSink: SpeechRequestSink?
     private var recordingForWhisper = false
     private var latestAppleText = ""
+    private var cancelled = false
 
     var isListening = false
     var previewText = ""
     var engineName = ""
 
     func start() async throws {
+        cancelled = false
         stopEngine()
         previewText = ""
         latestAppleText = ""
         sampleSink.reset()
 
         let mic = await requestMicrophone()
+        guard !cancelled else { throw CancellationError() }
         guard mic else { throw SpeechInputError.microphoneDenied }
 
         if WhisperLocator.find() != nil {
@@ -71,6 +82,7 @@ final class HoldToTalk: NSObject, SFSpeechRecognizerDelegate {
         }
 
         let speech = await requestSpeech()
+        guard !cancelled else { throw CancellationError() }
         guard speech else { throw SpeechInputError.speechDenied }
         guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
             throw SpeechInputError.onDeviceUnavailable
@@ -129,6 +141,7 @@ final class HoldToTalk: NSObject, SFSpeechRecognizerDelegate {
     }
 
     func cancel() {
+        cancelled = true
         isListening = false
         appleTask?.cancel()
         appleTask = nil
@@ -362,6 +375,11 @@ enum AudioConvert {
 enum WAVWriter {
     static func writeTempWAV(samples: [Float], sampleRate: Int) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("smokeos-\(UUID().uuidString).wav")
+        try data(samples: samples, sampleRate: sampleRate).write(to: url, options: .atomic)
+        return url
+    }
+
+    static func data(samples: [Float], sampleRate: Int) -> Data {
         var data = Data()
         let byteRate = sampleRate * 2
         let dataSize = samples.count * 2
@@ -392,8 +410,7 @@ enum WAVWriter {
             var value = Int16(clipped * 32767).littleEndian
             data.append(Data(bytes: &value, count: 2))
         }
-        try data.write(to: url, options: .atomic)
-        return url
+        return data
     }
 }
 
