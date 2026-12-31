@@ -21,9 +21,10 @@ final class ClockTests: XCTestCase {
         defer { server.stop() }
         for _ in 0..<100 where !ready { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(ready)
-        func request(audio: Data? = nil, authenticated: Bool = true) async throws -> (Data, Int) {
+        func request(audio: Data? = nil, authenticated: Bool = true, mode: String? = nil) async throws -> (Data, Int) {
             let route = audio == nil ? "state" : "audio"
             var req = URLRequest(url: URL(string: "http://127.0.0.1:8767/smokeos/" + route)!, timeoutInterval: 3)
+            if let mode { req.setValue(mode, forHTTPHeaderField: "X-SmokeOS-Mode") }
             if authenticated { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
             if let audio {
                 req.httpMethod = "POST"
@@ -38,6 +39,12 @@ final class ClockTests: XCTestCase {
         let file = try WAVWriter.writeTempWAV(samples: Array(repeating: 0.1, count: 64000), sampleRate: 16000)
         defer { try? FileManager.default.removeItem(at: file) }
         let wav = try Data(contentsOf: file)
+        let mismatch = try await request(audio: wav, mode: "live")
+        XCTAssertEqual(mismatch.1, 412)
+        let state = try await request(mode: "demo")
+        let snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: state.0) as? [String: Any])
+        XCTAssertEqual(snapshot["host"] as? String, "mac")
+        XCTAssertEqual(snapshot["live"] as? Bool, false)
         let sent = try await request(audio: wav)
         XCTAssertEqual(sent.1, 202)
         let turn = String(decoding: sent.0, as: UTF8.self)

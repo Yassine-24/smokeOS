@@ -25,8 +25,9 @@ internal sealed record SlackNotice(string Id, string Text);
 internal sealed class SlackVault
 {
 #if WINDOWS
-    private static readonly string PathName = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "smokeOS", "slack.dpapi");
+    private readonly string PathName;
+    internal SlackVault(string file = "slack.dpapi") => PathName = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "smokeOS", file);
 
     internal byte[]? Read() => !File.Exists(PathName) ? null :
         ProtectedData.Unprotect(File.ReadAllBytes(PathName), null, DataProtectionScope.CurrentUser);
@@ -69,6 +70,12 @@ internal sealed class SmokeSlack
     }
 
     private sealed class UncertainPost() : InvalidOperationException("Delivery uncertain. Check again without resending.");
+    private sealed record InboxState(string Team, decimal Baseline, decimal Cursor, string[] Seen,
+        string[] Questions, SlackNotice[] Unread, Turn? Pending);
+    private readonly Action<byte[]?>? saveInbox;
+    private readonly List<SlackNotice> unread = new();
+    internal IReadOnlyList<SlackNotice> Unread => unread.ToArray();
+    internal bool InboxSaved { get; private set; } = true;
     private sealed record Turn(string Marker, string? Timestamp, decimal Started);
     private static readonly Regex CredentialText = new(@"(?:xox[abepors]-|xoxe\.xox[abep]-)[A-Za-z0-9._-]+", RegexOptions.CultureInvariant);
     private static readonly Regex Completion = new(@"\bDONE\s+[0-9a-fA-F]{8}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -87,9 +94,13 @@ internal sealed class SmokeSlack
     public bool IsConnected => grant != null;
     public bool HasPending => pending != null;
 
-    public SmokeSlack() : this(Client, new SlackVault().Read, new SlackVault().Save) { }
+#if WINDOWS
+    public SmokeSlack() : this(Client, new SlackVault().Read, new SlackVault().Save,
+        new SlackVault("inbox.dpapi").Read, new SlackVault("inbox.dpapi").Save) { }
+#endif
 
-    internal SmokeSlack(HttpClient http, Func<byte[]?> read, Action<byte[]?> save)
+    internal SmokeSlack(HttpClient http, Func<byte[]?> read, Action<byte[]?> save,
+        Func<byte[]?>? readInbox = null, Action<byte[]?>? saveInbox = null)
     {
         this.http = http;
         this.save = save;
@@ -103,6 +114,50 @@ internal sealed class SmokeSlack
         }
         catch (Exception e) when (e is CryptographicException or JsonException or IOException or UnauthorizedAccessException)
         { grant = null; }
+        this.saveInbox=saveInbox;
+        if (grant == null) return;
+        try
+        {
+            if (readInbox?.Invoke() is not { } data) return;
+            try
+            {
+                var snapshot = JsonSerializer.Deserialize<InboxState>(data);
+                if (snapshot == null || snapshot.Team!=grant.Team || snapshot.Baseline<=0 ||
+                    snapshot.Seen==null || snapshot.Questions==null || snapshot.Unread==null) return;
+                baseline=snapshot.Baseline;
+                cursor=snapshot.Cursor;
+                seen.UnionWith(snapshot.Seen);
+                foreach (var id in snapshot.Questions.TakeLast(80)) questions.Enqueue(id);
+                unread.AddRange(snapshot.Unread.TakeLast(100));
+                pending=snapshot.Pending;
+            }
+            finally { CryptographicOperations.ZeroMemory(data); }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+        { InboxSaved=false; }
+    }
+
+    private void PersistInbox()
+    {
+        if (saveInbox==null) return;
+        byte[]? data=null;
+        try
+        {
+            if (grant!=null) data=JsonSerializer.SerializeToUtf8Bytes(new InboxState(
+                grant.Team,baseline,cursor,seen.ToArray(),questions.ToArray(),unread.ToArray(),pending));
+            saveInbox(data);
+            InboxSaved=true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
+        { InboxSaved=false; }
+        finally { if (data!=null) CryptographicOperations.ZeroMemory(data); }
+    }
+
+    internal async Task MarkReadAsync()
+    {
+        await gate.WaitAsync();
+        try { unread.Clear(); PersistInbox(); }
+        finally { gate.Release(); }
     }
 
     private static decimal Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000m;
@@ -208,7 +263,7 @@ internal sealed class SmokeSlack
     public async Task SignOutAsync()
     {
         await gate.WaitAsync();
-        try { Store(null); ResetInbox(); }
+        try { Store(null); }
         finally { gate.Release(); }
     }
 
@@ -219,6 +274,8 @@ internal sealed class SmokeSlack
         questions.Clear();
         baseline = Now();
         cursor = 0;
+        unread.Clear();
+        PersistInbox();
     }
 
     private void Store(Grant? next)
@@ -229,6 +286,7 @@ internal sealed class SmokeSlack
         { throw new InvalidOperationException("Could not update the protected Slack sign-in on this PC."); }
         finally { if (bytes != null) CryptographicOperations.ZeroMemory(bytes); }
         grant = next;
+        if (next==null) ResetInbox();
         retryRenewal = default;
     }
 
@@ -358,7 +416,7 @@ internal sealed class SmokeSlack
 
     public Task<string> CheckAgainAsync(CancellationToken ct = default) => WaitForAnswer(null, ct);
 
-    // A non-null transcript is supplied ONLY after the clock's authenticated single-use G.
+    // Only a BLE grant or an accepted, authenticated home WAV may supply a transcript.
     // A Q from the clock is a lookup and cannot take the chat.postMessage branch.
     internal Task<string> ClockAsync(string id, string? transcript, string? root, Action<string> accepted, CancellationToken ct)
     {
@@ -378,7 +436,11 @@ internal sealed class SmokeSlack
         {
             bool clock = clockMarker != null;
             Turn? Current() => clock ? clockPending : pending;
-            void Set(Turn? t) { if (clock) clockPending = t; else pending = t; }
+            void Set(Turn? t)
+            {
+                if (clock) clockPending = t; else pending = t;
+                PersistInbox();
+            }
             Turn Remember(Turn t, string timestamp)
             {
                 questions.Enqueue(timestamp);
@@ -396,6 +458,9 @@ internal sealed class SmokeSlack
                     await RenewIfNeeded(false, ct);
                     string marker = clockMarker ?? "DONE " + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
                     turn = new Turn(marker, null, Now() - 180);
+                    // If the process exits while the receipt is in flight, next launch may
+                    // only search for this marker. Never store or resubmit the question.
+                    if (!clock) Set(turn);
                     try
                     {
                         var post = await Authorized("chat.postMessage", new() { ["channel"] = Channel,
@@ -407,10 +472,11 @@ internal sealed class SmokeSlack
                     }
                     catch (Exception e) when (e is UncertainPost or OperationCanceledException)
                     {
-                        Set(turn);
+                        if (grant != null) Set(turn);
                         if (!clock || e is OperationCanceledException) throw;
                         // A lost receipt on a clock turn goes directly to read-only lookup.
                     }
+                    catch { Set(null); throw; }
                 }
                 else if (clockMarker != null)
                 {
@@ -518,6 +584,18 @@ internal sealed class SmokeSlack
         {
             var updates = new List<SlackNotice>();
             var messages = await Messages(null, Stamp(Math.Max(baseline, cursor - 180)), ct);
+            decimal previousCursor = cursor;
+            bool changed = false;
+            // Learn question roots from the other computer before classifying replies.
+            foreach (var root in messages)
+            {
+                var text = Field(root,"text") ?? "";
+                if (text.Length<13 || !Completion.IsMatch(text[^13..]) ||
+                    !IsRoot(root,text[^13..]) || Field(root,"ts") is not string id || questions.Contains(id)) continue;
+                questions.Enqueue(id);
+                if (questions.Count>80) questions.Dequeue();
+                changed = true;
+            }
             foreach (var message in messages.OrderBy(m => Timestamp(Field(m, "ts"))))
             {
                 var ts = Field(message, "ts") ?? "";
@@ -528,6 +606,9 @@ internal sealed class SmokeSlack
                 if (notice != null && seen.Add(ts)) updates.Add(notice);
             }
             seen.RemoveWhere(ts => Timestamp(ts) < cursor - 180);
+            unread.AddRange(updates);
+            if (unread.Count>100) unread.RemoveRange(0,unread.Count-100);
+            if (changed || previousCursor!=cursor || updates.Count>0 || !InboxSaved) PersistInbox();
             return updates;
         }
         finally { gate.Release(); }

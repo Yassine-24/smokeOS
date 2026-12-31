@@ -31,8 +31,38 @@ internal static partial class SlackTests
     {
         await RunAsync();
         await LinkTests();
+        await HomeTests();
+        await RestartTests();
         HandoffTests.Run();
         PanelTests.Run();
+    }
+
+    private static async Task RestartTests()
+    {
+        using var backend = new FakeSlack();
+        using var http = new HttpClient(backend);
+        byte[]? grant = null, snapshot = null;
+        SmokeSlack Open() => new(http,()=>grant?.ToArray(),data=>grant=data?.ToArray(),
+            ()=>snapshot?.ToArray(),data=>snapshot=data?.ToArray());
+        var first = Open();
+        await first.ExchangeAsync("code","challenge",default);
+        backend.Seed("1234abcd55667788");
+        backend.WithUpdates = true;
+        var updates = await first.PollAsync();
+        Check(updates.Count==1 && updates[0].Text=="One new","other host thread excluded");
+        var pc = Open();
+        Check(pc.Unread.Count==1 && (await pc.PollAsync()).Count==0,"reload without duplicate alerts");
+        await pc.MarkReadAsync();
+        Check(Open().Unread.Count==0 && (await Open().PollAsync()).Count==0,"read state survives restart");
+        backend.LoseReceipt=true;
+        await Fails(()=>pc.AskAsync("Name one planet"),"uncertain");
+        var resumed=Open();
+        Check(resumed.HasPending && await resumed.CheckAgainAsync()=="Neptune." && backend.Posts==1,
+              "restart recovery is read-only");
+        Check(!Open().HasPending,"answered question retired");
+        await resumed.SignOutAsync();
+        Check(grant==null && snapshot==null,"forget removes both protected files");
+        Console.WriteLine("Restart, cross-host thread filtering, read state and lost receipt recovery passed.");
     }
 
     public static async Task RunAsync()
@@ -129,6 +159,7 @@ internal static partial class SlackTests
         internal readonly TaskCompletionSource Sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Calls, Posts, Renewals;
+        internal bool Matches(string turn,string ts) => marker=="DONE "+turn[..8] && ts==Ts(0);
         internal void Seed(string turn) { marker = "DONE " + turn[..8]; text = $"<@{SmokeSlack.Smoke}> Name one planet End your reply with {marker}"; }
         private string access = "", refresh = "", marker = "", text = "";
         private readonly decimal stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 15;

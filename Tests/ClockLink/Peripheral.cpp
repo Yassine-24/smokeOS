@@ -16,7 +16,18 @@ int main(int argc, char**) {
   wav.append(3072,'x');
   Bytes line;
   while (std::getline(std::cin,line)) {
-    if (line == "start") std::cout << (clock.start(wav,now) ? "ok " : "blocked ");
+    if (line == "start" || line == "5s" || line == "20s") {
+      Bytes sample = wav;
+      if (line != "start") {
+        const int n = (line == "5s" ? 5 : 20)*32000;
+        sample.resize(44+n,'x');
+        for (int i=0;i<4;++i) {
+          sample[4+i] = static_cast<char>((36+n)>>(8*i));
+          sample[40+i] = static_cast<char>(n>>(8*i));
+        }
+      }
+      std::cout << (clock.start(std::move(sample),now) ? "ok " : "blocked ");
+    }
     else if (line == "ready") std::cout << (clock.ready(now) ? clock.ready(now) : '-') << ' ';
     else if (line == "event") std::cout << clock.event();
     else if (line[0] == '+') now += std::stoi(line);

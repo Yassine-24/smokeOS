@@ -1,6 +1,6 @@
 # @name    smokeOS
 # @desc    Smoke assistant for the 52x16 clock. Speech and Slack stay on the computer.
-# @version 1.3
+# @version 1.4
 # @author  smokeOS
 # @needs   voice
 # @display 52x16
@@ -17,6 +17,7 @@ class SmokeOS
   var mode, notice, unread, lines, reply_from
   var fetching, jump_from, base, headers, shown_seq
   var mic, turn, deadline, visible, pending, alphabet, failures
+  var mac_url, pc_url, host, paired, good_at, home_live
   var radio, service, advert, link, uuid, wire
   var cloud, palette, motion, chirp, digits, word_new, page_ms
 
@@ -69,9 +70,14 @@ class SmokeOS
     self.failures = 0
     # The upload helper sets the LAN host here and in @secret together.
     self.base = "http://127.0.0.1:8766/smokeos"
+    self.mac_url = self.base
+    self.pc_url = ""
+    self.paired = self.pc_url != ""
+    self.good_at = nil
+    self.host = ""
     self.headers = {}
     self.mic = nil
-    if self.base != "http://127.0.0.1:8766/smokeos"
+    if self.paired || self.base != "http://127.0.0.1:8766/smokeos"
       self.headers["Authorization"] = "Bearer {secret:clock}"
       try
         import voice
@@ -107,7 +113,31 @@ class SmokeOS
       end
       return
     end
+    if self.paired
+      self.home_live = store.get("home_live", false)
+      self.choose(self.mac_url == "" ? "pc" : "mac")
+    end
     self.poll()
+  end
+
+  # A Wi-Fi turn stays with the same host from capture to reply. Never
+  # repeat a POST if the host loses the connection before the receipt.
+  def choose(host)
+    self.host = host
+    self.base = host == "pc" ? self.pc_url : self.mac_url
+    self.headers = {"Authorization":host == "pc" ? "Bearer {secret:pc}" : "Bearer {secret:clock}",
+                    "X-SmokeOS-Mode":self.home_live ? "live" : "demo"}
+    self.good_at = nil
+  end
+
+  def unavailable()
+    if self.deadline != 0
+      self.failures += 1
+      if self.failures >= 3 self.fail("CHECK HOST") end
+      return
+    end
+    self.good_at = nil
+    if self.mac_url != "" self.choose(self.host == "pc" ? "mac" : "pc") end
   end
 
   def start_radio()
@@ -182,6 +212,9 @@ class SmokeOS
     if self.radio && (self.service == nil || self.mic.smoke("ready", nil) == "")
       return self.show_reply("NO HOST", "error")
     end
+    if !self.radio && self.paired && (self.good_at == nil || now_ms() - self.good_at > 9000)
+      return self.show_reply("NO HOST", "error")
+    end
     if self.mic == nil return self.show_reply("NO MIC", "error") end
     self.visible = true
     self.failures = 0
@@ -210,10 +243,10 @@ class SmokeOS
 
   def sent(body, status)
     if !self.visible || self.deadline == 0 return end
-    if status == 409 return self.fail("MAC BUSY") end
+    if status == 409 return self.fail(self.paired ? "HOST BUSY" : "MAC BUSY") end
     if status == 401 return self.fail("CHECK KEY") end
     if status != 202 || body == nil || size(body) != 36
-      return self.fail("CHECK MAC")
+      return self.fail(self.paired ? "CHECK HOST" : "CHECK MAC")
     end
     self.turn = body
     self.deadline = now_ms() + 360000
@@ -229,7 +262,7 @@ class SmokeOS
   def loop()
     if self.deadline != 0 && now_ms() >= self.deadline
       if self.link != nil self.mic.smoke("cancel", nil) end
-      self.fail(self.radio ? "CHECK HOST" : "CHECK MAC")
+      self.fail(self.radio || self.paired ? "CHECK HOST" : "CHECK MAC")
     end
     if self.mode == "reply" || self.mode == "error"
       if self.reply_done()
@@ -257,27 +290,45 @@ class SmokeOS
     if self.fetching || (self.deadline != 0 && self.turn == "") return end
     self.fetching = true
     http.get(self.base + "/state", / body, status -> self.got_state(body, status),
-             {"headers":self.headers})
+             {"headers":self.headers, "timeout":3})
   end
 
   def got_state(body, status)
     self.fetching = false
     if self.deadline != 0 && self.turn == "" return end
     if status != 200 || body == nil
+      if self.paired return self.unavailable() end
       self.failures += 1
       if self.failures == 3 && self.visible
         self.fail(status == 401 ? "CHECK KEY" : "CHECK MAC")
       end
       return
     end
-    self.failures = 0
     var data = nil
     try
       data = json.load(body)
     except ..
+      if self.paired self.unavailable() end
       return
     end
-    if !isinstance(data, map) return end
+    if !isinstance(data, map)
+      if self.paired self.unavailable() end
+      return
+    end
+    if self.paired
+      if data.find("host") != self.host || data.find("live") != self.home_live ||
+         (self.turn == "" && data.find("ready") != true)
+        return self.unavailable()
+      end
+      if self.good_at == nil
+        # A returning host may still be showing an old answer or inbox.
+        self.shown_seq = data.find("seq")
+        self.unread = -1
+        self.pending = ""
+      end
+      self.good_at = now_ms()
+    end
+    self.failures = 0
     var count = data.find("unread", 0)
     var notice = data.find("notice", "")
     if type(count) != "int" || type(notice) != "string" return end

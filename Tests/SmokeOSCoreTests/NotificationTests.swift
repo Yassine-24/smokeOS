@@ -2,6 +2,25 @@ import XCTest
 @testable import SmokeOSCore
 
 final class NotificationTests: XCTestCase {
+    func testOtherHostThreadIsNotAnUpdate() async {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = NotificationEngine(fileURL: url, state: NotificationState())
+        await engine.prepare(now: Date(timeIntervalSince1970: 100))
+        let fresh = await engine.ingest([
+            SlackMessage(user: SmokeConfig.smokeUserID, ts: "102.0", text: "Working", threadTS: "101.0"),
+            SlackMessage(user: SmokeConfig.ownerUserID, ts: "101.0",
+                         text: "<@\(SmokeConfig.smokeUserID)> Planet? End your reply with DONE aabbccdd"),
+            SlackMessage(user: SmokeConfig.smokeUserID, ts: "103.0", text: "Genuine update")
+        ])
+        XCTAssertEqual(fresh.map(\.text), ["Genuine update"])
+        let reloaded = NotificationEngine(fileURL: url)
+        let later = await reloaded.ingest([
+            SlackMessage(user: SmokeConfig.smokeUserID, ts: "104.0", text: "Still working", threadTS: "101.0")
+        ])
+        XCTAssertTrue(later.isEmpty)
+    }
+
     func testIgnoresOtherUsersAndQuestionReplies() {
         let questionTS: Set<String> = ["1000.000100"]
         let markers: Set<String> = ["DONE abcd1234"]

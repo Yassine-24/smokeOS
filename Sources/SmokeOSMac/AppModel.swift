@@ -255,6 +255,10 @@ final class AppModel: ObservableObject {
                 self?.handleClock(request) ?? (503, Data())
             } status: { [weak self] message in self?.clockStatus = message }
             clockEnabled = true
+            if settings.liveSlackEnabled { Task { await checkClockAccess() } }
+            if WhisperLocator.find() == nil && SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+                SFSpeechRecognizer.requestAuthorization { _ in }
+            }
             UserDefaults.standard.set(clockIP, forKey: "TC002Address")
             UserDefaults.standard.set(true, forKey: "TC002Enabled")
         } catch { clockStatus = "Could not open the Wi-Fi connection or access the pairing key." }
@@ -276,8 +280,26 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var homeReady: Bool {
+        let canHear = WhisperLocator.find() != nil || (SFSpeechRecognizer.authorizationStatus() == .authorized &&
+            SFSpeechRecognizer()?.supportsOnDeviceRecognition == true)
+        return canHear && (!settings.liveSlackEnabled || (liveClient != nil && accessVerified && pollFailures == 0))
+    }
+
     func handleClock(_ request: ClockRequest) -> (Int, Data) {
         switch request {
+        case .homeState(let live):
+            guard settings.liveSlackEnabled == live else { return (412, Data()) }
+            let data: [String: Any] = [
+                "host": "mac", "live": live, "ready": homeReady,
+                "turn": panel.turn, "state": panel.state.rawValue, "seq": panel.seq, "text": panel.text,
+                "unread": panel.unread, "notice": panel.notice
+            ]
+            return (200, (try? JSONSerialization.data(withJSONObject: data)) ?? Data())
+        case .homeAudio(let audio, let live):
+            guard settings.liveSlackEnabled == live else { return (412, Data()) }
+            guard homeReady else { return (503, Data()) }
+            return handleClock(.audio(audio))
         case .state:
             return (200, (try? JSONEncoder().encode(panel)) ?? Data())
         case .audio(let audio):
@@ -417,6 +439,7 @@ final class AppModel: ObservableObject {
     }
 
     func enableLiveSlack(_ enabled: Bool) async {
+        accessVerified = false
         settings.liveSlackEnabled = enabled
         if radioEnabled { configureRadio(true) }
         persistSettings()
@@ -1027,6 +1050,7 @@ final class AppModel: ObservableObject {
         }
         guard let credentialSession else { return }
         let client = SlackHTTPClient(tokenSession: credentialSession)
+        accessVerified = false
         liveClient = client
         await session.attachLiveClient(client)
     }
@@ -1059,7 +1083,7 @@ final class AppModel: ObservableObject {
             let oldest = await inbox.historyOldest()
             let messages = try await UpdatePoller.fetchMessages(client: liveClient, oldest: oldest)
             pollFailures = 0
-            if radioEnabled && !accessVerified { await checkClockAccess() }
+            if (radioEnabled || clockEnabled) && !accessVerified { await checkClockAccess() }
             notificationStatus = ""
             await receiveUpdates(messages)
             return SmokeConfig.updatePollInterval

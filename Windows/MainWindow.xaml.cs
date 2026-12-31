@@ -52,6 +52,7 @@ public partial class MainWindow : Window
         tray.ContextMenuStrip.Items.Add("Open smokeOS", null, (_, _) => Open());
         tray.ContextMenuStrip.Items.Add("Quit", null, (_, _) => {
             quitting = true;
+            StopHome();
             radio?.Dispose();
             operation?.Cancel();
             microphone?.Stop();
@@ -70,6 +71,7 @@ public partial class MainWindow : Window
         try
         {
             using var options = Registry.CurrentUser.OpenSubKey(Options);
+            ClockIP.Text = options?.GetValue("HomeClock") as string ?? "";
             LinkEnabled.IsChecked = ClockBluetooth.Paired && options?.GetValue("Link") is 1;
             Resume.IsChecked = slack.IsConnected && options?.GetValue("Resume") is 1;
             live = Resume.IsChecked == true;
@@ -83,6 +85,7 @@ public partial class MainWindow : Window
         IsVisibleChanged += (_, _) => { if (IsVisible) animation.Start(); else animation.Stop(); };
         poll.Tick += async (_, _) => await Poll();
         poll.Start();
+        if (live) RestoreInbox();
         if (live) Status.Text = "Live Slack resumed. Paired dial questions go directly to Smoke.";
         ConfigureLink();
         if (live) _ = Poll();
@@ -116,10 +119,12 @@ public partial class MainWindow : Window
 
     private void RefreshControls()
     {
-        bool free = operation == null;
+        bool free = operation == null && home?.Working != true;
         if (!slack.IsConnected && live)
         {
+            StopHome();
             live = false;
+            RestoreInbox();
             Resume.IsChecked = false;
             SaveLink();
             ConfigureLink();
@@ -129,7 +134,7 @@ public partial class MainWindow : Window
         Mode.Foreground = live ? Brushes.Aquamarine : (Brush)FindResource("Accent");
         tray.Text = "smokeOS  ·  " + Mode.Text;
         Connect.Content = slack.IsConnected ? "Forget sign-in" : "Sign in to Slack";
-        ConnectionInfo.Text = slack.IsConnected
+        ConnectionInfo.Text = !slack.InboxSaved ? "Could not save the protected inbox. Check local storage." : slack.IsConnected
             ? "Slack is linked on this PC. Forgetting removes this PC’s saved sign-in."
             : "Use your original Slack account. Signing in sends no message.";
         UseLive.Content = live ? "Return to demo" : "Use live Slack";
@@ -148,7 +153,7 @@ public partial class MainWindow : Window
 
     private async Task Run(string progress, Func<CancellationToken,Task> action)
     {
-        if (operation != null) return;
+        if (operation != null || home?.Working == true) return;
         using var stop = new CancellationTokenSource();
         operation = stop;
         Status.Text = progress;
@@ -174,7 +179,7 @@ public partial class MainWindow : Window
     private void DraftChanged(object sender, RoutedEventArgs e)
     {
         Hint.Visibility = Question.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (Send != null) Send.IsEnabled = operation == null && !string.IsNullOrWhiteSpace(Question.Text);
+        if (Send != null) Send.IsEnabled = operation == null && home?.Working != true && !string.IsNullOrWhiteSpace(Question.Text);
     }
     private void ComposerKey(object sender, KeyEventArgs e)
     {
@@ -202,8 +207,9 @@ public partial class MainWindow : Window
     private async void CheckAgain(object sender, RoutedEventArgs e) =>
         await Run("Checking the existing message…", async ct => ShowReply(await slack.CheckAgainAsync(ct)));
 
-    private void ShowReply(string text)
+    private void ShowReply(string text, bool fromHome = false)
     {
+        if (!fromHome) home?.DesktopReply(text);
         ReplyHeading.Text = live ? "Smoke" : "Sample reply";
         Answer.Text = text;
         AnswerArea.Visibility = Visibility.Visible;
@@ -262,6 +268,7 @@ public partial class MainWindow : Window
     private void SwitchMode(object sender, RoutedEventArgs e) => SetMode(!live);
     private void SetMode(bool enabled)
     {
+        StopHome();
         live = enabled;
         slackHealthy = false;
         if (!live) { Resume.IsChecked = false; SaveLink(); }
@@ -269,7 +276,7 @@ public partial class MainWindow : Window
         AnswerArea.Visibility = Visibility.Collapsed;
         Answer.Clear();
         panel.Reply("", time.ElapsedMilliseconds);
-        ClearInbox(this, new RoutedEventArgs());
+        RestoreInbox();
         Status.Text = live ? "Live Slack. PC drafts need confirmation. The paired dial sends directly." : "Offline demo. Questions stay on this PC.";
         if (live) _ = Poll();
     }
@@ -305,6 +312,7 @@ public partial class MainWindow : Window
     {
         foreach (var text in items) messages.Insert(0, text);
         if (messages.Count > 100) messages.RemoveRange(100, messages.Count - 100);
+        home?.Notices(messages.Count, messages.FirstOrDefault() ?? "");
         Updates.Text = string.Join("\n\n", messages);
         panel.UpdateCount(messages.Count, time.ElapsedMilliseconds);
         if (Sound.IsChecked == true && microphone == null) Chirp.Play();
@@ -317,8 +325,19 @@ public partial class MainWindow : Window
         }
         RefreshControls();
     }
-    private void ClearInbox(object sender, RoutedEventArgs e)
+    private void RestoreInbox()
     {
+        messages.Clear();
+        if (live) messages.AddRange(slack.Unread.Reverse().Select(item=>item.Text));
+        panel.UpdateCount(messages.Count,time.ElapsedMilliseconds);
+        Updates.Text = messages.Count==0 ? "You're all caught up." : string.Join("\n\n",messages);
+        RefreshControls();
+    }
+
+    private async void ClearInbox(object sender, RoutedEventArgs e)
+    {
+        if (live) await slack.MarkReadAsync();
+        home?.Notices(0,"");
         radio?.Clear();
         messages.Clear();
         panel.UpdateCount(0, time.ElapsedMilliseconds);
@@ -407,8 +426,9 @@ public partial class MainWindow : Window
         radio = null;
         LinkState.Text = "Bluetooth off";
         if (LinkEnabled.IsChecked != true) return;
+        StopHome();
         var client = new ClockBluetooth(Dispatcher, slack, text => LinkState.Text = text,
-            ShowReply, () => !live || (slack.IsConnected && slackHealthy));
+            text => ShowReply(text), () => !live || (slack.IsConnected && slackHealthy));
         radio = client;
         _ = client.Run(live);
     }

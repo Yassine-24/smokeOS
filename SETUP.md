@@ -156,9 +156,34 @@ The helper uploads the same Berry file directly. It substitutes the Mac address 
 5. If you see **CHECK MAC**, check both IPs, the web login, pairing, firewall and Wi-Fi isolation. **CHECK KEY** means pair again. **MAC BUSY** means a question is in progress or the same audio was already submitted. Check Speech Recognition permission for **VOICE ERROR**. After a connection failure inspect the Mac before repeating a question. No automatic resend.
 6. Once satisfied, enable Live Slack and deliberately ask one question. Only the transcript goes to Smoke. The recording is a temporary 16 kHz mono PCM WAV, removed after local transcription. The clock cannot launch Mac apps or issue shell commands. Replies and updates are display content only.
 
+### Two computers on stock AWTRIX
+
+For trusted home Wi-Fi only, the same script can choose a Mac or a Windows PC between questions. The Mac-only instructions above remain valid. This mode needs no custom firmware. The AWTRIX preview tested the switching logic with mock hosts. The physical TC002 and Windows firewall still need a home test.
+
+1. Use the latest builds on both computers in demo. On the Mac enable the TC002 Wi-Fi listener as above. On Windows open Settings → **TC002 on home Wi-Fi**, enter the clock IP and choose **Enable home link**. Use the PC address displayed there, including when it uses Ethernet. Reserve all three IPv4 addresses in the router.
+2. To upload the two-host script directly, run these commands on the Mac. The last command prompts privately for the clock web password.
+
+```bash
+cd ~/Documents/smokeOS
+WIFI_DEVICE="$(networksetup -listallhardwareports | awk '/Hardware Port: Wi-Fi/{getline; print $2}')"
+MAC_IP="$(ipconfig getifaddr "$WIFI_DEVICE")"
+printf 'Clock IPv4 address > '
+read -r CLOCK_IP
+printf 'PC IPv4 address > '
+read -r PC_IP
+printf 'AWTRIX web username > '
+read -r CLOCK_USER
+./Scripts/upload-smokeos.sh "http://$CLOCK_IP" "$MAC_IP" "$CLOCK_USER" "$PC_IP"
+```
+
+3. In **Apps → smokeOS → API keys** save the Mac key under **smokeOS clock key** and the PC key under **Windows clock key**. Each is restricted to its own host. Leave **Bluetooth** and **Send home dial questions to Smoke** off. Select smokeOS under **System → Voice assistant**.
+4. Test the Mac first. Disable its listener and wait for a successful PC poll before the next dial hold. Re-enable the Mac and verify that the PC stays active. Disable the PC and verify the next question goes to the Mac. With neither host available, wait for the next failed poll and expect **NO HOST**. An interrupted upload is never repeated. Check the original host or Slack before repeating an uncertain question.
+5. When ready, sign in independently and verify channel access on both computers. Switch each app to live mode, re-enable the Windows home link and enable **Send home dial questions to Smoke** on the clock. Only a matching host may accept a new turn. The active host determines the unread count. Reading a notification clears it locally. Switching hosts establishes a fresh notification baseline so old updates do not chirp again.
+6. Turn off both Wi-Fi listeners before leaving home. PC home mode stops on exit, network address change, sleep or demo/live change. To use only Windows, follow the [standalone script steps](Windows/README.md#stock-tc002-on-trusted-home-wi-fi).
+
 ## Away from home and UCF
 
-Home Wi-Fi is the initial setup and hardware test path. **For now, use the Mac app by itself away from home.** It needs internet for live Smoke. Use the full clock connection only on an approved private network.
+Home Wi-Fi is the initial setup and hardware test path. **Away from home, use either desktop app with the home links off.** It needs internet for live Smoke. Use the full clock connection only on an approved private network.
 
 - **Bluetooth** uses the [experimental firmware and pairing guide](Firmware/README.md). The [stock voice module](https://blueforcer.github.io/awtrix-ng/tc002/guides/voice-scripts/) exposes an opaque recording. The private extension transfers its WAV to one paired host using [Berry BLE](https://blueforcer.github.io/awtrix-ng/tc002/guides/ble/). Leave both Bluetooth toggles off on stock firmware. The source passed simulated transfers. Real radio and offline startup tests are pending.
 - **UCF_WPA2 follow-up.** Track [AWTRIX #156](https://github.com/Blueforcer/awtrix-ng/issues/156). v1.3.0’s [Wi-Fi build](https://github.com/Blueforcer/awtrix-ng/blob/v1.3.0/docs/developers/tc002/wpa-supplicant.md) omits EAP. Joining would require firmware with enterprise authentication, secure credential provisioning and server certificate verification. A Berry edit cannot add that. Confirm network eligibility and peer reachability with UCF IT first. Even successful sign-in may leave clients isolated. Require encrypted transport before considering a shared network.

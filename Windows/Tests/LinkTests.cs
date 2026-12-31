@@ -96,15 +96,50 @@ internal static partial class SlackTests
         Drive(clock.Step("+901"));
         Check(clock.Step("event")=="FNeptune." && server.Posts == 1 && decoded==1 && !pc.HasPending,
               "recover transfer and receipt exactly once");
+        // Repeat with varying holes, including the final packet in the first window.
+        for (int i=0; i<20; i++)
+        {
+            int before = server.Posts;
+            var window = clock.Step("start").Split(' ').Skip(1).ToArray();
+            Drive(string.Join(' ',window.Where((_,pos)=>pos!=i%8)));
+            Drive(clock.Step("+901"));
+            Check(clock.Step("event")=="FNeptune." && server.Posts==before+1 && !pc.HasPending,
+                $"one answer for interrupted transfer {i+1}");
+        }
+        // Interrupt Windows after R (receipt) but before F (answer).
+        using var returning = new Pipe(path+"-mac");
+        var standbyProof = returning.Step(clock.Step(returning.Step("hello")));
+        Check(returning.Step(clock.Step(standbyProof))=="standby","returning Mac stays on standby");
+        int previousPosts=server.Posts;
+        string input=clock.Step("start")[3..];
+        for (int i=0;i<20;i++)
+        {
+            foreach (var packet in input.Split(' ',StringSplitOptions.RemoveEmptyEntries))
+                session.Packet(Convert.FromHexString(packet));
+            input=clock.Step(Convert.ToHexString(writes.Dequeue()));
+            if (server.Posts>previousPosts) break;
+        }
+        Check(server.Posts==previousPosts+1 && writes.Count==1,"PC receipt delivered before disconnect");
+        var delayedAnswer=Convert.ToHexString(writes.Dequeue());
+        // Keep only the Mac alive. It must receive the exact root timestamp in Q.
+        clock.Step("+5000");
+        Check(returning.Step(clock.Step(returning.Step("pulse")))=="standby","Mac still waiting");
+        var lookup=returning.Step(clock.Step("+4000")).Split(' ');
+        Check(lookup.Length==4 && lookup[0]=="lookup" && server.Matches(lookup[1],lookup[2]),"Mac received PC marker and timestamp");
+        Check(clock.Step(delayedAnswer)=="" && clock.Step("event")=="","stale answer rejected");
+        clock.Step(lookup[3]);
+        Check(clock.Step("event")=="FNeptune." && server.Posts==previousPosts+1,"only replacement answer accepted");
+        Console.WriteLine("20 interrupted transfers and reverse receipt handoff passed.");
         using var demo = new Pipe(path+"-peripheral","demo");
         void TryDemo(byte secret, bool live, bool paired)
         {
             var packets = new Queue<byte[]>();
+            int clipBytes = 0;
             using var local = new ClockSession(Enumerable.Repeat(secret,32).ToArray(),live,packets.Enqueue,
-                (_,_)=>Task.FromResult("demo voice"),pc,_=>{},_=>{},default);
+                (wav,_)=>{ clipBytes=wav.Length; return Task.FromResult("demo voice"); },pc,_=>{},_=>{},default);
             void SendAll(string input = "")
             {
-                for (int i=0;i<30;i++)
+                for (int i=0;i<700;i++)
                 {
                     foreach (var entry in input.Split(' ',StringSplitOptions.RemoveEmptyEntries))
                         local.Packet(Convert.FromHexString(entry));
@@ -120,8 +155,13 @@ internal static partial class SlackTests
             Check(local.Active==paired,"demo rejects wrong key and mismatched live mode");
             if (!paired) { Check(demo.Step("start")=="blocked","unpaired host cannot ask"); return; }
             var before = server.Calls;
-            SendAll(demo.Step("start")[3..]);
-            Check(demo.Step("event")=="FDemo. I heard demo voice" && server.Calls==before,"demo stays local");
+            foreach (var duration in new[]{5,20})
+            {
+                SendAll(demo.Step(duration+"s")[3..]);
+                Check(clipBytes==44+duration*32000,"full-length WAV");
+                Check(demo.Step("event")=="FDemo. I heard demo voice" && server.Calls==before,"demo stays local");
+            }
+            Console.WriteLine("5 and 20 second PCM fixtures delivered intact in demo.");
         }
         TryDemo(3,false,false);
         TryDemo(2,true,false);

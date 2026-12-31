@@ -98,6 +98,20 @@
         <TextBlock x:Name="LinkState" Text="Bluetooth off" TextWrapping="Wrap" Foreground="{StaticResource Accent}"/>
         <Button Content="Check Bluetooth" Click="CheckBluetooth" HorizontalAlignment="Left" Margin="0,13,0,6"/>
         <TextBlock x:Name="Bluetooth" Text="Check this PC’s adapter before pairing." TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+        <TextBlock Text="TC002 on home Wi-Fi" FontSize="17" FontWeight="SemiBold" Margin="0,16,0,5"/>
+        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource Muted}" Text="For stock AWTRIX on a trusted home network only. Audio and replies use plain HTTP. Live dial questions go directly to Smoke. Never enable on campus."/>
+        <TextBlock Text="Clock IPv4 address" Margin="0,10,0,0"/>
+        <WrapPanel>
+          <TextBox x:Name="ClockIP" Width="172" MaxLength="15" Margin="0,6,8,6" AutomationProperties.Name="Clock IPv4 address"/>
+          <Button x:Name="HomeToggle" Content="Enable home link" Click="ToggleHome" Margin="0,6,0,6"/>
+        </WrapPanel>
+        <TextBlock x:Name="HomeAddress" TextWrapping="Wrap" Foreground="{StaticResource Accent}" Text="Off. Enabling this link disconnects Bluetooth."/>
+        <WrapPanel>
+          <Button x:Name="SaveBerry" Content="Save PC clock script" Click="SaveClockScript" Margin="0,8,8,4" IsEnabled="False"/>
+          <Button x:Name="HomeKey" Content="Copy clock key" Click="CopyHomeKey" Margin="0,8,8,4" IsEnabled="False"/>
+          <Button x:Name="HomeForget" Content="Forget home key" Click="ForgetHomeKey" Margin="0,8,0,4"/>
+        </WrapPanel>
+        <TextBlock x:Name="HomeInfo" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
         <Button Content="Done" Click="ToggleSettings" HorizontalAlignment="Right" Margin="0,8,0,0"/>
       </StackPanel>
       <StackPanel x:Name="Inbox" Visibility="Collapsed" Margin="0,0,0,16">

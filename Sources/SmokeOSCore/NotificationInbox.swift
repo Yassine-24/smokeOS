@@ -160,6 +160,17 @@ public actor NotificationEngine {
     public func ingest(_ messages: [SlackMessage], now: Date = Date()) -> [SmokeNotification] {
         prepare(now: now)
         var fresh: [SmokeNotification] = []
+        // A question sent by the other host can have unmarked thread updates.
+        // Remember its root before classifying this whole batch, even out of order.
+        for message in messages where message.user == SmokeConfig.ownerUserID {
+            guard let ts = message.ts, message.threadTS == nil || message.threadTS == ts,
+                  let text = message.text, text.hasPrefix("<@\(SmokeConfig.smokeUserID)> "),
+                  CompletionMarker.isValidHex(String(text.suffix(8))),
+                  text.dropLast(8).hasSuffix(" End your reply with DONE "),
+                  !state.questionTS.contains(ts) else { continue }
+            state.questionTS.append(ts)
+        }
+        trimQuestions()
         let questionTS = Set(state.questionTS)
         let markers = Set(state.questionMarkers)
         let baseline = state.baselineTS

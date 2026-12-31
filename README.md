@@ -1,12 +1,14 @@
 # smokeOS
 
-smokeOS connects a 52×16 Ulanzi TC002 to the existing Smoke assistant via the native Mac menu-bar app and private Slack channel. The [assistant](Berry/smokeOS.be) and standalone [smokeOS Busy Clock](Berry/BusyClock.be) are separate Berry scripts. Start with the **[Mac preview and TC002 setup guide](SETUP.md)** for the browser editor, microphone, pairing, recovery, and campus limitations.
+smokeOS connects a 52×16 Ulanzi TC002 to the existing Smoke assistant via the Mac menu-bar app or Windows tray app and private Slack channel. The [assistant](Berry/smokeOS.be) and standalone [smokeOS Busy Clock](Berry/BusyClock.be) are separate Berry scripts. Start with the **[Mac preview and TC002 setup guide](SETUP.md)** for the browser editor, microphone, pairing, recovery, and campus limitations.
 
 The Docker-free preview runs AWTRIX NG v1.3.0’s Berry engine and web UI using an adapted macOS script runner. The official Linux simulator is optional. The separate Swift simulator retains its own controls. No physical TC002 verification yet.
 
 ## Windows 11 preview and Smoke’s display
 
 The [Windows 11 x64 tray app](Windows/README.md) includes offline English dictation, a WAV test, 52×16 preview, notifications, optional automatic startup, independent Slack sign-in and a no-post access check. Extract the entire ZIP, then run `smokeOS.exe`. Demo is the default.
+
+[Stock AWTRIX at home](SETUP.md#two-computers-on-stock-awtrix) can choose either computer for a new question. Each host has a separate clock key. Windows can also export a standalone PC script. The home listener is opt-in and uses plain HTTP on a trusted LAN. Keep it off at UCF.
 
 [Experimental Bluetooth setup](Firmware/README.md) connects either desktop to a custom AWTRIX NG v1.3.0 build. The Mac, PC and clock code exchanged test packets locally. Physical Bluetooth, the Windows GUI, independent live renewals and a TC002 firmware image still need verification. Keep the stock home setup for first use.
 
@@ -247,6 +249,10 @@ A local test notification can be added from the simulator in demo or live mode. 
 ## Device interface
 
 `SmokeDevice` is the hardware boundary for a later BLE phase. The simulator implements it. `BLESmokeDevice` is a stub that reports `notImplemented`. The physical TC002 uses a separate Wi-Fi path in ClockServer and Berry/smokeOS.be.
+
+### Cross-platform checks
+
+Run `./Scripts/test-clock-link.sh` with .NET 10, Xcode tools and Homebrew OpenSSL 3. It tests both directions, interrupted audio transfers, stale replies, Windows loopback and inbox recovery. After building the Mac preview, run `python3 Scripts/test-home-switch.py` to exercise the actual 52×16 Berry script against two local test servers. Neither command needs a Slack login or sends live messages.
 
 ### UCF handoff simulation
 

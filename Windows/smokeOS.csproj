@@ -16,7 +16,7 @@
     <RootNamespace>SmokeOS</RootNamespace>
     <AssemblyName>smokeOS</AssemblyName>
     <ApplicationIcon>smokeOS.ico</ApplicationIcon>
-    <Version>0.4.0-preview.2</Version>
+    <Version>0.4.0-preview.3</Version>
     <DebugType>none</DebugType>
   </PropertyGroup>
   <ItemGroup>
@@ -25,6 +25,7 @@
     <Using Remove="System.Drawing"/>
     <Using Include="System.IO"/>
     <Using Include="System.Net.Http"/>
+    <EmbeddedResource Include="../Berry/smokeOS.be" LogicalName="smokeOS.be" />
     <EmbeddedResource Include="../Resources/SmokeIcon/smoke-icon.png" LogicalName="Smoke.png" />
     <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
     <PackageReference Include="Whisper.net" Version="1.9.6" />

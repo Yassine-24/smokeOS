@@ -53,6 +53,7 @@ public enum ClockAudio {
 /// Only accept one authenticated request per connection. Never interpret text as a command.
 public enum ClockRequest: Equatable, Sendable {
     case state, audio(Data), more, reject(Int)
+    case homeState(live: Bool), homeAudio(Data, live: Bool)
 
     public static func parse(_ bytes: Data, key: String) -> Self {
         guard let end = bytes.range(of: Data("\r\n\r\n".utf8)) else {
@@ -73,18 +74,20 @@ public enum ClockRequest: Equatable, Sendable {
         guard auth.utf8.count == expected.utf8.count,
               zip(auth.utf8, expected.utf8).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0
         else { return .reject(401) }
+        let mode = headers["x-smokeos-mode"]
+        guard mode == nil || mode == "live" || mode == "demo" else { return .reject(400) }
         let body = bytes[end.upperBound...]
         switch lines.first {
         case "GET /smokeos/state HTTP/1.1":
             guard body.isEmpty, (headers["content-length"] ?? "0") == "0" else { return .reject(400) }
-            return .state
+            return mode.map { .homeState(live: $0 == "live") } ?? .state
         case "POST /smokeos/audio HTTP/1.1":
             guard headers["content-type"] == "audio/wav" else { return .reject(415) }
             guard let length = Int(headers["content-length"] ?? ""), (46...ClockAudio.maxBytes).contains(length)
             else { return .reject(413) }
             if body.count < length { return .more }
             guard body.count == length, ClockAudio.valid(body) else { return .reject(400) }
-            return .audio(Data(body))
+            return mode.map { .homeAudio(Data(body), live: $0 == "live") } ?? .audio(Data(body))
         default: return .reject(404)
         }
     }

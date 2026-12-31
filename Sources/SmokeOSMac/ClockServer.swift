@@ -72,7 +72,7 @@ final class ClockServer {
                     if done { close(connection) } else { receive(connection, data) }
                     return
                 case .reject(let reason): (code, body) = (reason, Data())
-                case .state, .audio: (code, body) = handler(request)
+                case .state, .audio, .homeState, .homeAudio: (code, body) = handler(request)
                 }
                 let header = "HTTP/1.1 \(code) \(code < 300 ? "OK" : "Error")\r\n" +
                     "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n" +
