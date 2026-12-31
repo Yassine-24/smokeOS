@@ -6,7 +6,7 @@ using System.Web;
 namespace SmokeOS;
 
 // No browser, network, file system credentials, Slack workspace, or Windows runtime required.
-internal static class SlackTests
+internal static partial class SlackTests
 {
     private static int assertions;
     private static void Check(bool result, string name)
@@ -30,6 +30,7 @@ internal static class SlackTests
     public static async Task Main()
     {
         await RunAsync();
+        await LinkTests();
         HandoffTests.Run();
         PanelTests.Run();
     }
@@ -128,6 +129,7 @@ internal static class SlackTests
         internal readonly TaskCompletionSource Sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int Calls, Posts, Renewals;
+        internal void Seed(string turn) { marker = "DONE " + turn[..8]; text = $"<@{SmokeSlack.Smoke}> Name one planet End your reply with {marker}"; }
         private string access = "", refresh = "", marker = "", text = "";
         private readonly decimal stamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 15;
         private string Ts(int offset) => (stamp + offset).ToString("F6", CultureInfo.InvariantCulture);

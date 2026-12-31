@@ -34,6 +34,9 @@ public partial class MainWindow : Window
     private const string Startup = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string Options = @"Software\smokeOS";
     private bool live, polling, quitting;
+    private ClockBluetooth? radio;
+    private bool slackHealthy;
+    private DateTimeOffset nextMaintenance;
     private CancellationTokenSource? operation;
     private Microphone? microphone;
 
@@ -49,6 +52,7 @@ public partial class MainWindow : Window
         tray.ContextMenuStrip.Items.Add("Open smokeOS", null, (_, _) => Open());
         tray.ContextMenuStrip.Items.Add("Quit", null, (_, _) => {
             quitting = true;
+            radio?.Dispose();
             operation?.Cancel();
             microphone?.Stop();
             Application.Current.Shutdown();
@@ -66,6 +70,9 @@ public partial class MainWindow : Window
         try
         {
             using var options = Registry.CurrentUser.OpenSubKey(Options);
+            LinkEnabled.IsChecked = ClockBluetooth.Paired && options?.GetValue("Link") is 1;
+            Resume.IsChecked = slack.IsConnected && options?.GetValue("Resume") is 1;
+            live = Resume.IsChecked == true;
             Sound.IsChecked = options?.GetValue("Sound") is not 0;
             Still.IsChecked = options?.GetValue("Still") is int value ? value == 1 : !SystemParameters.ClientAreaAnimation;
             using var start = Registry.CurrentUser.OpenSubKey(Startup);
@@ -76,6 +83,9 @@ public partial class MainWindow : Window
         IsVisibleChanged += (_, _) => { if (IsVisible) animation.Start(); else animation.Stop(); };
         poll.Tick += async (_, _) => await Poll();
         poll.Start();
+        if (live) Status.Text = "Live Slack resumed. Paired dial questions go directly to Smoke.";
+        ConfigureLink();
+        if (live) _ = Poll();
         RefreshControls();
         Draw();
     }
@@ -107,7 +117,14 @@ public partial class MainWindow : Window
     private void RefreshControls()
     {
         bool free = operation == null;
-        if (!slack.IsConnected) live = false;
+        if (!slack.IsConnected && live)
+        {
+            live = false;
+            Resume.IsChecked = false;
+            SaveLink();
+            ConfigureLink();
+        }
+        Access.IsEnabled = Resume.IsEnabled = slack.IsConnected && free;
         Mode.Text = live ? "Live  ·  #smokeos-test" : "Offline demo";
         Mode.Foreground = live ? Brushes.Aquamarine : (Brush)FindResource("Accent");
         tray.Text = "smokeOS  ·  " + Mode.Text;
@@ -246,30 +263,44 @@ public partial class MainWindow : Window
     private void SetMode(bool enabled)
     {
         live = enabled;
+        slackHealthy = false;
+        if (!live) { Resume.IsChecked = false; SaveLink(); }
+        ConfigureLink();
         AnswerArea.Visibility = Visibility.Collapsed;
         Answer.Clear();
         panel.Reply("", time.ElapsedMilliseconds);
         ClearInbox(this, new RoutedEventArgs());
-        Status.Text = live ? "Live Slack. Each new question needs your confirmation." : "Offline demo. Questions stay on this PC.";
+        Status.Text = live ? "Live Slack. PC drafts need confirmation. The paired dial sends directly." : "Offline demo. Questions stay on this PC.";
         if (live) _ = Poll();
     }
     private async Task Poll()
     {
-        if (!live || polling || operation != null) return;
+        if (polling || !slack.IsConnected) return;
+        if (!live && DateTimeOffset.UtcNow < nextMaintenance) return;
         polling = true;
         try
         {
             await slack.MaintainAsync();
+            nextMaintenance = DateTimeOffset.UtcNow.AddMinutes(15);
             if (!live) return;
             var notices = await slack.PollAsync();
-            if (live && !quitting && notices.Count > 0) Notify(notices.Select(item => item.Text));
+            if (live && !quitting)
+            {
+                slackHealthy = true;
+                if (notices.Count > 0) Notify(notices.Select(item => item.Text));
+                foreach (var notice in notices) radio?.Notice(notice);
+            }
         }
-        catch { if (live) Status.Text = slack.IsConnected ? "Slack updates paused. Retrying automatically." : "Sign in to Slack again in Settings."; }
+        catch { slackHealthy = false; if (live) Status.Text = slack.IsConnected ? "Slack updates paused. Retrying automatically." : "Sign in to Slack again in Settings."; }
         finally { polling = false; RefreshControls(); }
     }
 
-    private void TestNotice(object sender, RoutedEventArgs e) =>
-        Notify([$"Sample {messages.Count + 1}  ·  Time for a stretch."]);
+    private void TestNotice(object sender, RoutedEventArgs e)
+    {
+        string text = $"Sample {messages.Count + 1}  ·  Time for a stretch.";
+        Notify([text]);
+        radio?.Notice(new SlackNotice(Guid.NewGuid().ToString("N")[..16],text));
+    }
     private void Notify(IEnumerable<string> items)
     {
         foreach (var text in items) messages.Insert(0, text);
@@ -288,18 +319,107 @@ public partial class MainWindow : Window
     }
     private void ClearInbox(object sender, RoutedEventArgs e)
     {
+        radio?.Clear();
         messages.Clear();
         panel.UpdateCount(0, time.ElapsedMilliseconds);
         Updates.Text = "You're all caught up.";
         RefreshControls();
     }
+    private async void CheckAccess(object sender, RoutedEventArgs e)
+    {
+        AccessResult.Text = "Checking without posting…";
+        try
+        {
+            string team = await slack.CheckAccessAsync();
+            AccessResult.Text = $"Verified {SmokeSlack.Owner} in {team}. Can read #smokeos-test.";
+        }
+        catch { AccessResult.Text = "Could not verify Slack access. Check your account and network."; }
+        RefreshControls();
+    }
+
+    private async void TryWave(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFileDialog { Filter = "TC002 WAV|*.wav" };
+        if (picker.ShowDialog(this) != true) return;
+        await Run("Transcribing a local WAV…", async ct => {
+            if (new FileInfo(picker.FileName).Length > ClockHandoff.MaxBytes)
+            { Status.Text = "Choose a TC002 clip up to 20 seconds."; return; }
+            var wav = await File.ReadAllBytesAsync(picker.FileName,ct);
+            try
+            {
+                var text = await Dictation.FromWave(wav,ct);
+                Question.Text = text[..Math.Min(text.Length,500)];
+                Status.Text = text.Length == 0 ? "No speech detected." : "Draft ready. Nothing has been sent.";
+                Settings.Visibility = Visibility.Collapsed;
+            }
+            catch (InvalidDataException error) { Status.Text = error.Message; }
+            finally { Array.Clear(wav); }
+        });
+    }
+
+    private void Pair(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFileDialog { Filter = "Windows clock pairing file|*.smokepair" };
+        if (picker.ShowDialog(this) != true) return;
+        try
+        {
+            ClockBluetooth.Import(picker.FileName);
+            LinkEnabled.IsChecked = true;
+            LinkChanged(sender,e);
+        }
+        catch { LinkState.Text = "Couldn’t import the Windows pairing file."; }
+    }
+
+    private void Forget(object sender, RoutedEventArgs e)
+    {
+        LinkEnabled.IsChecked = false;
+        LinkChanged(sender,e);
+        try { ClockBluetooth.Forget(); }
+        catch { LinkState.Text = "Could not delete the local pairing."; }
+    }
+
+    private void SaveLink()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(Options);
+            key.SetValue("Link",LinkEnabled.IsChecked == true ? 1 : 0);
+            key.SetValue("Resume",Resume.IsChecked == true ? 1 : 0);
+        }
+        catch { LinkState.Text = "Windows couldn’t save startup settings."; }
+    }
+
+    private void LinkChanged(object sender, RoutedEventArgs e)
+    {
+        if (LinkEnabled.IsChecked == true && !ClockBluetooth.Paired)
+        {
+            LinkEnabled.IsChecked = false;
+            LinkState.Text = "Import the Windows pairing file first.";
+            return;
+        }
+        SaveLink();
+        ConfigureLink();
+    }
+
+    private void ConfigureLink()
+    {
+        radio?.Dispose();
+        radio = null;
+        LinkState.Text = "Bluetooth off";
+        if (LinkEnabled.IsChecked != true) return;
+        var client = new ClockBluetooth(Dispatcher, slack, text => LinkState.Text = text,
+            ShowReply, () => !live || (slack.IsConnected && slackHealthy));
+        radio = client;
+        _ = client.Run(live);
+    }
+
     private async void CheckBluetooth(object sender, RoutedEventArgs e)
     {
         try
         {
             var adapter = await BluetoothAdapter.GetDefaultAsync();
             Bluetooth.Text = adapter is { IsCentralRoleSupported: true, IsLowEnergySupported: true }
-                ? "BLE central mode supported. Clock pairing is still in development."
+                ? "BLE central mode supported. Ready to try the paired clock."
                 : "No compatible Bluetooth adapter detected. Check Windows Bluetooth settings.";
         }
         catch { Bluetooth.Text = "Couldn’t check Bluetooth. Check adapter permissions in Windows."; }

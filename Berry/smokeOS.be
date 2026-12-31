@@ -1,9 +1,11 @@
 # @name    smokeOS
-# @desc    Smoke assistant for the 52x16 clock. The Mac app keeps speech and Slack.
-# @version 1.2
+# @desc    Smoke assistant for the 52x16 clock. Speech and Slack stay on the computer.
+# @version 1.3
 # @author  smokeOS
 # @needs   voice
 # @display 52x16
+# @config  radio bool "Bluetooth (smokeOS firmware only)" default=false
+# @config  radio_live bool "Send Bluetooth dial questions to Smoke in Slack" default=false
 # @config  speak bool "Speak dial replies" default=false
 # @config  motion bool "Animate Smoke" default=true
 # @config  chirp bool "Chirp on new updates" default=true
@@ -15,6 +17,7 @@ class SmokeOS
   var mode, notice, unread, lines, reply_from
   var fetching, jump_from, base, headers, shown_seq
   var mic, turn, deadline, visible, pending, alphabet, failures
+  var radio, service, advert, link, uuid, wire
   var cloud, palette, motion, chirp, digits, word_new, page_ms
 
   def init()
@@ -86,7 +89,75 @@ class SmokeOS
   def setup()
     self.motion = store.get("motion", true)
     self.chirp = store.get("chirp", true)
+    self.radio = store.get("radio", false)
+    if self.radio
+      self.unread = 0
+      try
+        import voice
+        import ble
+        self.mic = voice
+        self.link = ble
+        self.uuid = "bfa00100-88e4-46cb-bac1-2e122a734bc9"
+        self.wire = "bfa00101-88e4-46cb-bac1-2e122a734bc9"
+        if self.mic.smoke("init", store.get("radio_live", false)) != "OK" return end
+        self.start_radio()
+        timer.every(100, / -> self.pump())
+      except ..
+        self.link = nil
+      end
+      return
+    end
     self.poll()
+  end
+
+  def start_radio()
+    if self.link == nil return end
+    if self.service == nil
+      self.service = self.link.serve(self.uuid, [{"uuid":self.wire,"props":"wne"}],
+                                     / info -> self.incoming(info))
+    end
+    if self.service != nil && self.advert == nil && self.link.state() == "on"
+      self.advert = self.link.advertise({"uuids":[self.uuid],"name":"smokeOS"})
+    end
+  end
+
+  def incoming(info)
+    if info.contains("write") && info.contains("data")
+      self.mic.smoke("packet", info["data"].tohex())
+      self.pump()
+    end
+  end
+
+  def pump()
+    if self.service == nil return end
+    # Drain one bounded window. The native extension owns the audio and keys.
+    for i: 1 .. 10
+      var data = self.mic.smoke("next", nil)
+      if data == "" break end
+      if !self.link.set(self.service, self.wire, data) break end
+    end
+    var event = self.mic.smoke("event", nil)
+    if event == "" return end
+    var kind = event[0]
+    if kind == "C"
+      self.unread = 0
+      self.pending = ""
+      self.jump_from = 0
+    elif kind == "N"
+      self.unread += 1
+      self.pending = self.clean(event[1..])
+      if self.pending == "" self.pending = self.unread_label(self.unread) end
+      self.jump_from = self.visible && self.motion && self.mode == "idle" ? now_ms() : 0
+    elif self.visible && self.mode == "thinking"
+      self.deadline = 0
+      if kind == "E" return self.fail(event[1..]) end
+      if kind == "F"
+        self.show_reply(event[1..], "reply")
+        if store.get("speak", false) && sound.can("speech")
+          sound.play({"speech":self.take(self.clean(event[1..]), 500)})
+        end
+      end
+    end
   end
 
   def on_show()
@@ -97,6 +168,7 @@ class SmokeOS
   def on_hide()
     self.visible = false
     if self.mic != nil self.mic.cancel() end
+    if self.link != nil self.mic.smoke("cancel", nil) end
     self.turn = ""
     self.deadline = 0
     self.mode = "idle"
@@ -107,6 +179,9 @@ class SmokeOS
   # AWTRIX owns all buttons and the dial. Only a physical hold starts capture.
   def on_assistant(trigger)
     if trigger != "knob" || self.deadline != 0 return end
+    if self.radio && (self.service == nil || self.mic.smoke("ready", nil) == "")
+      return self.show_reply("NO HOST", "error")
+    end
     if self.mic == nil return self.show_reply("NO MIC", "error") end
     self.visible = true
     self.failures = 0
@@ -123,6 +198,11 @@ class SmokeOS
       return self.fail(code == -1 ? "NO SPEECH" : "MIC ERROR")
     end
     self.mode = "thinking"
+    if self.radio
+      if self.mic.smoke("clip", clip.id) != "OK" return self.fail("ASK AGAIN") end
+      self.deadline = now_ms() + 245000
+      return
+    end
     self.mic.send(clip, self.base + "/audio",
       {"as":"raw", "headers":self.headers, "timeout":12},
       / body, status -> self.sent(body, status))
@@ -148,7 +228,8 @@ class SmokeOS
 
   def loop()
     if self.deadline != 0 && now_ms() >= self.deadline
-      self.fail("CHECK MAC")
+      if self.link != nil self.mic.smoke("cancel", nil) end
+      self.fail(self.radio ? "CHECK HOST" : "CHECK MAC")
     end
     if self.mode == "reply" || self.mode == "error"
       if self.reply_done()
@@ -172,6 +253,7 @@ class SmokeOS
   end
 
   def poll()
+    if self.radio return self.start_radio() end
     if self.fetching || (self.deadline != 0 && self.turn == "") return end
     self.fetching = true
     http.get(self.base + "/state", / body, status -> self.got_state(body, status),

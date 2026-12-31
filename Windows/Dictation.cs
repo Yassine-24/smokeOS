@@ -15,10 +15,7 @@ internal static class Dictation
     {
         if (pcm.Length < Rate || pcm.Length > Limit || pcm.Length % 2 != 0)
             throw new InvalidDataException("Speak for half a second to one minute, then stop.");
-        string path = Path.Combine(AppContext.BaseDirectory, FileName);
-        using var stream = File.OpenRead(path);
-        if (!Convert.ToHexString(await SHA256.HashDataAsync(stream, stop)).Equals(Digest, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Extract a fresh copy of the speech model from the ZIP.");
+        string path = await CheckModel(stop);
         var samples = new float[pcm.Length / 2];
         for (int i = 0; i < samples.Length; ++i)
             samples[i] = BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(2 * i)) / 32768f;
@@ -29,5 +26,29 @@ internal static class Dictation
         await foreach (var segment in processor.ProcessAsync(samples, stop))
             parts.Add(segment.Text.Trim());
         return string.Join(" ", parts).Trim();
+    }
+
+    internal static async Task Probe(CancellationToken stop)
+    {
+        string path = await CheckModel(stop);
+        using var model = WhisperFactory.FromPath(path);
+        using var processor = model.CreateBuilder().WithLanguage("en").WithThreads(4).Build();
+    }
+
+    internal static async Task<string> CheckModel(CancellationToken stop)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, FileName);
+        using var stream = File.OpenRead(path);
+        if (!Convert.ToHexString(await SHA256.HashDataAsync(stream, stop)).Equals(Digest, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Extract a fresh copy of the speech model from the ZIP.");
+        return path;
+    }
+
+    internal static async Task<string> FromWave(byte[] wav, CancellationToken stop)
+    {
+        if (!ClockHandoff.WaveValid(wav)) throw new InvalidDataException("Use a mono 16 kHz PCM16 WAV of up to 20 seconds.");
+        var pcm = wav[44..];
+        try { return await Task.Run(() => Transcribe(pcm,stop),stop); }
+        finally { Array.Clear(pcm); }
     }
 }

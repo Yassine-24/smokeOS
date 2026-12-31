@@ -24,3 +24,6 @@ docs/
 # Windows build outputs
 Windows/**/bin/
 Windows/**/obj/
+
+# Private clock provisioning files
+*.smokepair

@@ -50,6 +50,18 @@ struct SettingsView: View {
             slackSection
         case .clock:
             settingsCard {
+                Text("TC002 Bluetooth").font(.headline)
+                Text("Requires the smokeOS firmware. In live mode the paired dial sends spoken questions directly to Smoke. Enabling Bluetooth turns off the Wi-Fi listener.").foregroundStyle(.secondary)
+                HStack {
+                    Button("Import pairing file") { model.importRadioKey() }
+                    Button(model.radioEnabled ? "Disable" : "Connect") { model.configureRadio(!model.radioEnabled) }
+                    Button("Forget clock") { model.forgetRadio() }
+                }
+                Text(model.radioStatus).font(.callout)
+                Button("Check Slack access without posting") { Task { await model.checkClockAccess() } }
+                if !model.accessStatus.isEmpty { Text(model.accessStatus).font(.callout) }
+            }
+            settingsCard {
                 Text("Use trusted home Wi-Fi only. The clock key, audio and display travel over local HTTP.")
                     .foregroundStyle(.secondary)
                 TextField("TC002 IPv4 address", text: $model.clockIP)

@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>smokeOS connects to your paired TC002 for dial recordings, replies and updates.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>smokeOS receives microphone recordings from your paired TC002 and shares replies over home Wi-Fi.</string>
 	<key>NSMicrophoneUsageDescription</key>

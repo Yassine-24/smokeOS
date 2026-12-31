@@ -34,6 +34,17 @@ public actor SlackHTTPClient: SlackAPIClient {
         self.baseURL = baseURL
     }
 
+    public func verifyClockAccess(team: String?) async throws -> String {
+        let (_, json, _) = try await postJSON(method: "auth.test", payload: [:])
+        guard (json["ok"] as? Bool) == true, (json["user_id"] as? String) == SmokeConfig.ownerUserID,
+              let workspace = json["team_id"] as? String, team == nil || team == workspace else {
+            throw SlackTransportError.reconnectRequired
+        }
+        let page = try await conversationsHistory(channel: SmokeConfig.channelID, oldest: "0", limit: 1)
+        guard page.ok else { throw SlackTransportError.readFailed("Channel unavailable") }
+        return workspace
+    }
+
     public func postMessage(channel: String, text: String) async throws -> SlackPostResult {
         let payload: [String: Any] = [
             "channel": channel,

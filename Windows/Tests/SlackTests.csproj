@@ -9,6 +9,8 @@
   <ItemGroup>
     <Compile Include="../SmokeSlack.cs" />
     <Compile Include="../ClockHandoff.cs" />
+    <Compile Include="../ClockSession.cs" />
+    <Compile Include="LinkTests.cs" />
     <Compile Include="../Panel.cs" />
     <Compile Include="../Art.cs" />
     <Compile Include="PanelTests.cs" />

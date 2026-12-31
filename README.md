@@ -6,7 +6,9 @@ The Docker-free preview runs AWTRIX NG v1.3.0’s Berry engine and web UI using 
 
 ## Windows 11 preview and Smoke’s display
 
-The [Windows tray app](Windows/README.md) starts in demo mode. Extract the entire ZIP, then run `smokeOS.exe`. It includes local English PC dictation, a 52×16 preview, a Bluetooth adapter check and a separate Slack sign-in. The cross-host tests simulate switching computers. Clock pairing, live Windows checks and automatic Bluetooth switching are still pending.
+The [Windows 11 x64 tray app](Windows/README.md) includes offline English dictation, a WAV test, 52×16 preview, notifications, optional automatic startup, independent Slack sign-in and a no-post access check. Extract the entire ZIP, then run `smokeOS.exe`. Demo is the default.
+
+[Experimental Bluetooth setup](Firmware/README.md) connects either desktop to a custom AWTRIX NG v1.3.0 build. The Mac, PC and clock code exchanged test packets locally. Physical Bluetooth, the Windows GUI, independent live renewals and a TC002 firmware image still need verification. Keep the stock home setup for first use.
 
 Smoke bobs, follows a puff, watches a sparkle, dozes and bounces to a beat. An envelope opens before **1 NEW**, **2 NEW** or **9+ NEW** appears. The [AWTRIX drawing loop](https://blueforcer.github.io/awtrix-ng/tc002/guides/scripting/) uses elapsed time for animation. Toggle **Animate Smoke** and **Chirp on new updates** in the script configuration. The [sound API](https://blueforcer.github.io/awtrix-ng/tc002/guides/scripting/sound/) must report RTTTL support for the clock chirp. The desktop apps synthesize a short rising sound independently.
 

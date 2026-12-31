@@ -80,7 +80,7 @@ internal sealed class SmokeSlack
     private readonly HashSet<string> seen = new();
     private readonly Queue<string> questions = new();
     private volatile Grant? grant;
-    private volatile Turn? pending;
+    private volatile Turn? pending, clockPending;
     private decimal baseline = Now(), cursor;
     private DateTimeOffset retryRenewal;
 
@@ -214,7 +214,7 @@ internal sealed class SmokeSlack
 
     private void ResetInbox()
     {
-        pending = null;
+        pending = clockPending = null;
         seen.Clear();
         questions.Clear();
         baseline = Now();
@@ -253,6 +253,21 @@ internal sealed class SmokeSlack
 
     // The same gate serializes credentials, refresh, posts and read checkpoints.
     // No lock is held while waiting for a human or between reply polls.
+    // No write operation here. Repeat these checks independently after normal renewal.
+    public async Task<string> CheckAccessAsync(CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var identity = await Authorized("auth.test", new(), ct);
+            if (Field(identity, "user_id") != Owner || Field(identity, "team_id") != grant!.Team)
+                throw new InvalidOperationException("Check your Slack account and workspace.");
+            await Authorized("conversations.history", new() { ["channel"] = Channel, ["limit"] = "1" }, ct);
+            return grant.Team;
+        }
+        finally { gate.Release(); }
+    }
+
     public async Task MaintainAsync(CancellationToken ct = default)
     {
         await gate.WaitAsync(ct);
@@ -343,11 +358,35 @@ internal sealed class SmokeSlack
 
     public Task<string> CheckAgainAsync(CancellationToken ct = default) => WaitForAnswer(null, ct);
 
-    private async Task<string> WaitForAnswer(string? question, CancellationToken ct)
+    // A non-null transcript is supplied ONLY after the clock's authenticated single-use G.
+    // A Q from the clock is a lookup and cannot take the chat.postMessage branch.
+    internal Task<string> ClockAsync(string id, string? transcript, string? root, Action<string> accepted, CancellationToken ct)
+    {
+        if (!Regex.IsMatch(id, @"\A[a-f0-9]{16}\z") ||
+            (root != null && !Regex.IsMatch(root, @"\A[0-9]{1,15}\.[0-9]{1,8}\z")))
+            throw new InvalidOperationException("Invalid clock turn.");
+        if (transcript != null && (transcript.Trim().Length is 0 or > 500 || CredentialText.IsMatch(transcript)))
+            throw new InvalidOperationException("Check the transcript on the PC.");
+        return WaitForAnswer(transcript?.Trim(), ct, "DONE " + id[..8], root, accepted);
+    }
+
+    private async Task<string> WaitForAnswer(string? question, CancellationToken ct,
+        string? clockMarker = null, string? rootTimestamp = null, Action<string>? accepted = null)
     {
         if (!await asking.WaitAsync(0, ct)) throw new InvalidOperationException("A question is already in progress.");
         try
         {
+            bool clock = clockMarker != null;
+            Turn? Current() => clock ? clockPending : pending;
+            void Set(Turn? t) { if (clock) clockPending = t; else pending = t; }
+            Turn Remember(Turn t, string timestamp)
+            {
+                questions.Enqueue(timestamp);
+                if (questions.Count > 80) questions.Dequeue();
+                var result = t with { Timestamp = timestamp };
+                Set(result);
+                return result;
+            }
             Turn turn;
             await gate.WaitAsync(ct);
             try
@@ -355,7 +394,7 @@ internal sealed class SmokeSlack
                 if (question != null)
                 {
                     await RenewIfNeeded(false, ct);
-                    string marker = "DONE " + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+                    string marker = clockMarker ?? "DONE " + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
                     turn = new Turn(marker, null, Now() - 180);
                     try
                     {
@@ -364,12 +403,20 @@ internal sealed class SmokeSlack
                         var ts = Field(post, "ts");
                         if (Timestamp(ts) <= 0 || Field(post, "channel") != Channel) throw new UncertainPost();
                         turn = Remember(turn, ts!);
+                        accepted?.Invoke(ts!);
                     }
                     catch (Exception e) when (e is UncertainPost or OperationCanceledException)
                     {
-                        pending = turn;
-                        throw;
+                        Set(turn);
+                        if (!clock || e is OperationCanceledException) throw;
+                        // A lost receipt on a clock turn goes directly to read-only lookup.
                     }
+                }
+                else if (clockMarker != null)
+                {
+                    turn = new Turn(clockMarker, null, Now() - 600);
+                    Set(turn);
+                    if (rootTimestamp != null) turn = Remember(turn, rootTimestamp);
                 }
                 else turn = pending ?? throw new InvalidOperationException("No question to check.");
             }
@@ -381,7 +428,7 @@ internal sealed class SmokeSlack
                 await gate.WaitAsync(ct);
                 try
                 {
-                    if (pending != turn) throw new InvalidOperationException("Slack connection changed.");
+                    if (Current() != turn) throw new InvalidOperationException("Slack connection changed.");
                     if (turn.Timestamp == null)
                     {
                         // The PC may have lost the receipt after Slack accepted the message.
@@ -400,7 +447,7 @@ internal sealed class SmokeSlack
                     {
                         string? answer = Match(await Messages(sent, sent, ct), sent, turn.Marker)
                             ?? Match(await Messages(null, sent, ct), sent, turn.Marker);
-                        if (answer != null) { pending = null; return answer; }
+                        if (answer != null) { Set(null); return answer; }
                     }
                 }
                 finally { gate.Release(); }
@@ -409,13 +456,6 @@ internal sealed class SmokeSlack
             throw new InvalidOperationException("No reply yet. Check again without resending.");
         }
         finally { asking.Release(); }
-    }
-
-    private Turn Remember(Turn turn, string ts)
-    {
-        questions.Enqueue(ts);
-        if (questions.Count > 80) questions.Dequeue();
-        return pending = turn with { Timestamp = ts };
     }
 
     internal static bool IsRoot(JsonElement root, string marker)

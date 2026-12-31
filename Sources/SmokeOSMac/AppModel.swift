@@ -1,4 +1,5 @@
 import AppKit
+import Speech
 import Combine
 import CryptoKit
 import Foundation
@@ -55,6 +56,12 @@ final class AppModel: ObservableObject {
     private var liveClient: SlackHTTPClient?
     private var ipc: IPCServer?
     private var panel = SmokePanel()
+    private var radio: ClockRadio?
+    private let radioKey = KeychainTokenStore(service: "app.smokeos.smokeOS.bluetooth", account: "TC002")
+    @Published private(set) var radioEnabled = false
+    @Published var radioStatus = "Bluetooth off"
+    @Published var accessStatus = ""
+    private var accessVerified = false
     private var clockServer: ClockServer?
     private var clockGeneration = UUID()
     private var recentAudio = [Data]()
@@ -148,10 +155,80 @@ final class AppModel: ObservableObject {
         awtrix.brightness = settings.brightness
         await refreshNotificationState()
         startUpdatePolling()
+        if UserDefaults.standard.bool(forKey: "TC002BLE") { configureRadio(true) }
         await render()
     }
 
+    func importRadioKey() {
+        let picker = NSOpenPanel()
+        picker.allowsMultipleSelection = false
+        picker.message = "Choose the Mac .smokepair file created during USB setup."
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            guard data.count == 33, data.first == 77 else { throw CocoaError(.fileReadCorruptFile) }
+            try radioKey.saveData(Data(data.dropFirst()))
+            configureRadio(true)
+        } catch { radioStatus = "Could not import the Mac pairing file." }
+    }
+
+    func forgetRadio() {
+        configureRadio(false)
+        do { try radioKey.delete() } catch { radioStatus = "The pairing could not be removed from Keychain." }
+    }
+
+    func checkClockAccess() async {
+        accessVerified = false
+        do {
+            guard let client = liveClient else { throw SlackTransportError.missingToken }
+            let team = try await client.verifyClockAccess(team: keychain.load()?.teamID)
+            guard liveClient === client else { return }
+            accessVerified = true
+            accessStatus = "Verified " + SmokeConfig.ownerUserID + " in " + team + ". Can read #smokeos-test."
+        } catch { accessStatus = "Check your Slack sign-in and channel access." }
+    }
+
+    func configureRadio(_ enabled: Bool) {
+        radio?.stop()
+        radio = nil
+        radioEnabled = false
+        UserDefaults.standard.set(false, forKey: "TC002BLE")
+        guard enabled else { radioStatus = "Bluetooth off"; return }
+        guard let secret = try? radioKey.loadData(), secret.count == 32 else {
+            radioStatus = "Import the Mac pairing file first."
+            return
+        }
+        if clockEnabled { configureClock(enabled: false) }
+        radioEnabled = true
+        UserDefaults.standard.set(true, forKey: "TC002BLE")
+        let live = settings.liveSlackEnabled
+        if live { Task { await checkClockAccess() } }
+        if WhisperLocator.find() == nil && SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+            SFSpeechRecognizer.requestAuthorization { _ in }
+        }
+        radio = ClockRadio(secret: secret, live: live, ready: { [weak self] in
+            guard let self, settings.liveSlackEnabled == live, !live || (accessVerified && pollFailures == 0) else { return false }
+            return WhisperLocator.find() != nil || (SFSpeechRecognizer.authorizationStatus() == .authorized &&
+                SFSpeechRecognizer()?.supportsOnDeviceRecognition == true)
+        }, status: { [weak self] in self?.radioStatus = $0 }, transcript: { [weak self] audio in
+            guard let self else { throw CancellationError() }
+            return try await transcribeClock(audio).text
+        }, answer: { [weak self] id, words, root, record in
+            guard let self, live, settings.liveSlackEnabled, let client = liveClient else { throw CancellationError() }
+            let inbox = self.inbox
+            return try await ClockSlack.answer(client: client, id: id, question: words, root: root) { ts in
+                await record(ts)
+                await inbox.rememberQuestion(ts: ts, marker: "DONE " + id.prefix(8))
+            }
+        }, display: { [weak self] text in
+            self?.answer = text
+            self?.panel.show(.reply, text)
+            self?.beginReplyDisplay(text)
+        })
+    }
+
     func configureClock(enabled: Bool, rotate: Bool = false) {
+        if enabled && radioEnabled { configureRadio(false) }
         clockGeneration = UUID()
         clockServer?.stop()
         clockServer = nil
@@ -341,6 +418,7 @@ final class AppModel: ObservableObject {
 
     func enableLiveSlack(_ enabled: Bool) async {
         settings.liveSlackEnabled = enabled
+        if radioEnabled { configureRadio(true) }
         persistSettings()
         await session.updateSettings(settings)
         modeText = enabled ? "live" : "demo"
@@ -360,6 +438,7 @@ final class AppModel: ObservableObject {
 
     func openNotifications() async {
         showingNotifications = true
+        radio?.clear()
         await inbox.markAllRead()
         await refreshNotificationState()
         await render()
@@ -367,6 +446,7 @@ final class AppModel: ObservableObject {
 
     func clearNotifications() async {
         showingNotifications = false
+        radio?.clear()
         await inbox.clearAll()
         await refreshNotificationState()
         await render()
@@ -374,16 +454,18 @@ final class AppModel: ObservableObject {
 
     func simulateDemoNotification() async {
         guard modeText != "live" else { return }
-        _ = await inbox.simulate(text: "Demo update from Smoke. Nothing was sent to Slack.")
+        let item = await inbox.simulate(text: "Demo update from Smoke. Nothing was sent to Slack.")
+        radio?.notice(item)
         await handleIncomingNotifications()
     }
 
     func addLocalTestNotification() async {
-        _ = await inbox.simulate(
+        let item = await inbox.simulate(
             text: "Local test notification. Nothing was sent to Slack.",
             localTest: true
         )
         notificationStatus = "Local test notification added. Nothing was sent to Slack."
+        radio?.notice(item)
         await handleIncomingNotifications()
     }
 
@@ -632,6 +714,7 @@ final class AppModel: ObservableObject {
             returnHome()
         case .clearUnread:
             markAllPage = false
+            radio?.clear()
             await inbox.markAllUnreadRead()
             await refreshNotificationState()
             returnHome()
@@ -976,6 +1059,7 @@ final class AppModel: ObservableObject {
             let oldest = await inbox.historyOldest()
             let messages = try await UpdatePoller.fetchMessages(client: liveClient, oldest: oldest)
             pollFailures = 0
+            if radioEnabled && !accessVerified { await checkClockAccess() }
             notificationStatus = ""
             await receiveUpdates(messages)
             return SmokeConfig.updatePollInterval
@@ -993,6 +1077,7 @@ final class AppModel: ObservableObject {
 
     func receiveUpdates(_ messages: [SlackMessage]) async {
         let fresh = await inbox.ingest(messages)
+        for item in fresh { radio?.notice(item) }
         if fresh.isEmpty {
             await refreshNotificationState()
         } else {

@@ -70,7 +70,8 @@ internal sealed class ClockHandoff(bool requireLive = false)
     }
 
     // Canonical TC002 PCM16, mono, 16 kHz, with one extra 30 ms frame allowed.
-    private static bool WaveValid(ReadOnlySpan<byte> b) =>
+    internal static bool WaveValid(ReadOnlySpan<byte> b) =>
+        b.Length is >= 46 and <= MaxBytes && b.Length % 2 == 0 &&
         b[..4].SequenceEqual("RIFF"u8) && BinaryPrimitives.ReadInt32LittleEndian(b[4..]) == b.Length - 8 &&
         b[8..16].SequenceEqual("WAVEfmt "u8) && BinaryPrimitives.ReadInt32LittleEndian(b[16..]) == 16 &&
         BinaryPrimitives.ReadInt32LittleEndian(b[20..]) == 0x00010001 &&
